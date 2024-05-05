@@ -12,6 +12,12 @@
 
 #define XINPUT_REPORT_MAX 64
 
+#ifdef ADAPTER_GLOBAL_POLLRATE
+#define XINPUT_POLLRATE ADAPTER_GLOBAL_POLLRATE
+#else
+#define XINPUT_POLLRATE 1
+#endif
+
 const tusb_desc_device_t xid_device_descriptor =
     {
         .bLength = sizeof(tusb_desc_device_t),
@@ -75,7 +81,7 @@ const uint8_t xid_configuration_descriptor[] = {
     0x81,       // bEndpointAddress (IN/D2H)
     0x03,       // bmAttributes (Interrupt)
     0x20, 0x00, // wMaxPacketSize 32
-    0x01,       // bInterval 4 (unit depends on device speed)
+    XINPUT_POLLRATE,       // bInterval 4 (unit depends on device speed)
 
     0x07,       // bLength
     0x05,       // bDescriptorType (Endpoint)
@@ -114,7 +120,7 @@ const uint8_t xid_configuration_descriptor[] = {
     0x82,       // bEndpointAddress (IN/D2H)
     0x03,       // bmAttributes (Interrupt)
     0x20, 0x00, // wMaxPacketSize 32
-    0x01,       // bInterval 4 (unit depends on device speed)
+    XINPUT_POLLRATE,       // bInterval 4 (unit depends on device speed)
 
     0x07,       // bLength
     0x05,       // bDescriptorType (Endpoint)
@@ -154,7 +160,7 @@ const uint8_t xid_configuration_descriptor[] = {
     0x83,       // bEndpointAddress (IN/D2H)
     0x03,       // bmAttributes (Interrupt)
     0x20, 0x00, // wMaxPacketSize 32
-    0x01,       // bInterval 4 (unit depends on device speed)
+    XINPUT_POLLRATE,       // bInterval 4 (unit depends on device speed)
 
     0x07,       // bLength
     0x05,       // bDescriptorType (Endpoint)
@@ -194,7 +200,7 @@ const uint8_t xid_configuration_descriptor[] = {
     0x84,       // bEndpointAddress (IN/D2H)
     0x03,       // bmAttributes (Interrupt)
     0x20, 0x00, // wMaxPacketSize 32
-    0x01,       // bInterval 4 (unit depends on device speed)
+    XINPUT_POLLRATE,       // bInterval 4 (unit depends on device speed)
 
     0x07,       // bLength
     0x05,       // bDescriptorType (Endpoint)

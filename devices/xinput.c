@@ -76,8 +76,8 @@ void xinput_hid_report(joybus_input_s *joybus_data)
         // data[port].button_stick_l = joybus_data[i].button_stick_left;
         // data[port].button_stick_r = joybus_data[i].button_stick_right;
 
-        data[itf].analog_trigger_l = (joybus_data[i].button_l) ? 255 : joybus_data[i].analog_trigger_l;
-        data[itf].analog_trigger_r = (joybus_data[i].button_r) ? 255 : joybus_data[i].analog_trigger_r;
+        data[itf].analog_trigger_l = (joybus_data[i].button_l) ? 0 : joybus_data[i].analog_trigger_l;
+        data[itf].analog_trigger_r = (joybus_data[i].button_r) ? 0 : joybus_data[i].analog_trigger_r;
 
         if(joybus_data[i].port_ready)
         {

@@ -172,7 +172,7 @@ static SemaphoreHandle_t boolMutex = NULL;
 
 void adapter_ll_hardware_setup()
 {
-
+    
     // Initialize button that will trigger HID reports
     const gpio_config_t boot_button_config = {
         .pin_bit_mask = PIN_MASK_GCP,

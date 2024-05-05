@@ -117,9 +117,11 @@ void adapter_ll_hardware_setup()
 {
     stdio_init_all();
 
+    #if(ADAPTER_BUTTON_1 > -1)
     gpio_init(ADAPTER_BUTTON_1);
     gpio_pull_up(ADAPTER_BUTTON_1);
     gpio_set_dir(ADAPTER_BUTTON_1, GPIO_IN);
+    #endif
 
     #if(ADAPTER_BUTTON_2>-1)
     gpio_init(ADAPTER_BUTTON_2);
@@ -128,6 +130,7 @@ void adapter_ll_hardware_setup()
     #endif
 
     // Handle early USB bootloader stuff
+    #if(ADAPTER_BUTTON_1 > -1)
     if (!gpio_get(ADAPTER_BUTTON_1) 
     #if(ADAPTER_BUTTON_2>-1) 
         || !gpio_get(ADAPTER_BUTTON_2) 
@@ -136,6 +139,7 @@ void adapter_ll_hardware_setup()
     {
         reset_usb_boot(0, 0);
     }
+    #endif
 }
 
 uint32_t adapter_ll_get_timestamp_us()

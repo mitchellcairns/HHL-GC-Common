@@ -50,9 +50,17 @@ void adapter_set_interval(uint32_t interval, uint8_t loop_count)
     else
     {
         _adapter_loop_count = loop_count;
-        _adapter_interval = (interval-380)/loop_count;
+        _adapter_interval = (interval-380)/_adapter_loop_count;
         _adapter_loop_idx = 0;
     }
+
+    #ifdef ADAPTER_GLOBAL_LOOPCOUNT
+        _adapter_loop_count = ADAPTER_GLOBAL_LOOPCOUNT;
+    #endif
+
+    #ifdef ADAPTER_GLOBAL_POLLRATE
+        _adapter_interval = ((ADAPTER_GLOBAL_POLLRATE*1000)-380)/_adapter_loop_count;
+    #endif
     
 }
 
@@ -132,7 +140,7 @@ void adapter_mode_cycle_task(uint32_t timestamp)
                 settings_save();
                 both_press = false;
             }
-        #else
+        #elif (ADAPTER_BUTTON_1 > 0)
             bool b1_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_1);
             static bool _timer_reset = false;
             static bool _saved = false;
@@ -211,7 +219,7 @@ bool adapter_usb_start(input_mode_t mode)
     case INPUT_MODE_XINPUT:
         _usb_hid_cb = xinput_hid_report;
         _usb_idle_cb = xinput_hid_idle;
-        adapter_set_interval(USBRATE_1, 1);
+        adapter_set_interval(USBRATE_8, 1);
         break;
     }
 
@@ -379,6 +387,9 @@ void adapter_main_init()
         // Halt
         for(;;) {}
     }
+
+    mode = INPUT_MODE_XINPUT;
+    //global_loaded_settings.input_mode = INPUT_MODE_XINPUT;
 
     rgb_set_dirty();
 
