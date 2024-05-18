@@ -9,13 +9,12 @@ typedef void (*usb_idle_cb_t)(joybus_input_s *);
 usb_cb_t _usb_hid_cb = NULL;
 usb_idle_cb_t _usb_idle_cb = NULL;
 
-
 bool adapter_usb_is_clear(uint32_t timestamp)
 {
     static interval_s s = {0};
     bool clear = adapter_ll_usb_get_clear();
 
-    if(interval_resettable_run(timestamp, 30000, clear, &s))
+    if(interval_resettable_run(timestamp, 100000, clear, &s))
     {
         adapter_ll_usb_unset_clear(_adapter_joybus_inputs);
         return true;
@@ -35,25 +34,25 @@ void adapter_usb_unset_clear()
 }
 
 // This is how many times 
-uint8_t _adapter_loop_count = 1;
-uint32_t _adapter_interval = USBRATE_8;
-uint8_t _adapter_loop_idx = 0;
+uint8_t     _adapter_frames     = 0;
+uint32_t    _adapter_rate       = USBRATE_8;
+uint8_t     _adapter_loop_idx   = 0;
 
-void adapter_set_interval(uint32_t interval, uint8_t loop_count)
+void adapter_set_interval(usb_rate_t rate)
 {
-    if(interval<=1000)
-    {   
-        _adapter_interval = 10000;
-        _adapter_loop_count = 1;
-        _adapter_loop_idx = 0;
-    }
-    else
+    _adapter_rate = rate;
+    switch(rate)
     {
-        _adapter_loop_count = loop_count;
-        _adapter_interval = (interval-380)/loop_count;
-        _adapter_loop_idx = 0;
+        case USBRATE_1:
+        _adapter_frames = 1;
+        break;
+        case USBRATE_4:
+        _adapter_frames = 4;
+        break;
+        case USBRATE_8:
+        _adapter_frames = 8;
+        break;
     }
-    
 }
 
 void adapter_mode_cycle(bool forwards)
@@ -193,25 +192,25 @@ bool adapter_usb_start(input_mode_t mode)
     case INPUT_MODE_GCADAPTER:
         _usb_hid_cb = gcinput_hid_report;
         _usb_idle_cb = gcinput_hid_idle;
-        adapter_set_interval(USBRATE_8, 8);
+        adapter_set_interval(USBRATE_8);
         break;
 
     case INPUT_MODE_SLIPPI:
         _usb_hid_cb = gcinput_hid_report;
         //_usb_idle_cb = gcinput_hid_idle;
-        adapter_set_interval(USBRATE_1, 1);
+        adapter_set_interval(USBRATE_1);
         break;
 
     case INPUT_MODE_SWPRO:
         _usb_hid_cb = swpro_hid_report;
         _usb_idle_cb = swpro_hid_idle;
-        adapter_set_interval(USBRATE_8, 8);
+        adapter_set_interval(USBRATE_8);
         break;
 
     case INPUT_MODE_XINPUT:
         _usb_hid_cb = xinput_hid_report;
         _usb_idle_cb = xinput_hid_idle;
-        adapter_set_interval(USBRATE_1, 1);
+        adapter_set_interval(USBRATE_1);
         break;
     }
 
@@ -270,40 +269,46 @@ void adapter_timer_reset()
 
 void adapter_comms_task(uint32_t timestamp)
 {
-    if(_timer_reset)
+    static uint16_t frame_storage = 0;
+    static interval_s adapter_interval = {0};
+
+    static bool frame_requirement_met = false;
+    static bool usb_requirement_met = false;
+
+    uint16_t sof_rd = 0;//adapter_ll_get_usb_sof();
+    uint16_t dif = sof_rd-frame_storage;
+    static uint16_t last_sof = 0;
+
+    if(dif >= _adapter_frames)
+    {
+        frame_requirement_met = true;
+    }
+
+    if(interval_run(timestamp, _adapter_rate, &adapter_interval))
+    {
+        usb_requirement_met = true;
+    }
+
+    if(adapter_usb_is_clear(timestamp))// && frame_requirement_met && usb_requirement_met)
     {
         joybus_itf_poll(&_adapter_joybus_inputs);
-        _adapter_loop_idx = 0;
-        _adapter_loop_idx++;
+        frame_storage           = sof_rd;
+        frame_requirement_met   = false;
+        usb_requirement_met     = false;
+        adapter_usb_unset_clear();
+        adapter_usb_report(_adapter_joybus_inputs);
     }
 
-    // Do nothing
-    if( interval_resettable_run(timestamp, _adapter_interval, _timer_reset, &_i_state_timer) )
+    if(sof_rd > last_sof)
     {
-        if(_adapter_loop_idx < _adapter_loop_count)
-        {
-            joybus_itf_poll(&_adapter_joybus_inputs);
-        }
-        _adapter_loop_idx++;
+        last_sof = sof_rd;
+        joybus_itf_poll(&_adapter_joybus_inputs);
     }
-
-    _timer_reset = false;
-
-    if( adapter_usb_is_clear(timestamp) )
-    {   
-        if(_adapter_loop_idx >= _adapter_loop_count)
-        {
-            _adapter_loop_idx = 0;
-            _timer_reset = true;
-            adapter_usb_unset_clear();
-            adapter_usb_report(_adapter_joybus_inputs);
-        }
-    }
-
     
     #if (ADAPTER_MCU_TYPE == MCU_TYPE_RP2040)
     tud_task();
     #endif
+
     adapter_usb_idle(_adapter_joybus_inputs);
     adapter_port_status_led(timestamp, _adapter_joybus_inputs);
 

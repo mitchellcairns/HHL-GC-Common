@@ -4,6 +4,7 @@
 
 #include "adapter_includes.h"
 
+uint16_t adapter_ll_get_usb_sof();
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input);
 void adapter_ll_load_settings_from_memory(adapter_settings_s *output);
 void adapter_ll_save_check();

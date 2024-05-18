@@ -1,9 +1,18 @@
 #include "adapter_includes.h"
 
 #if(ADAPTER_MCU_TYPE==1)
-
+#include "hardware/structs/usb.h"
 volatile bool _save_flag = false;
 adapter_settings_s* _mem_settings_ptr = NULL;
+
+uint16_t adapter_ll_get_usb_sof()
+{
+    static uint32_t sof_store = 0;
+    // Get our SOF frames counter
+    uint32_t sof_rd = usb_hw->sof_rd;
+
+    return (uint16_t) (sof_rd>0xFFFF) ? (sof_rd-0xFFFF) : sof_rd;
+}
 
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input)
 {

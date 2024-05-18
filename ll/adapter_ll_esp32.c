@@ -7,6 +7,8 @@
 #include "esp_private/periph_ctrl.h"
 #include "esp_private/usb_phy.h"
 #include "soc/usb_pins.h"
+#include "soc/usb_reg.h"
+#include "soc/usb_struct.h"
 
 volatile bool _save_flag = false;
 adapter_settings_s *_mem_settings_ptr = NULL;
@@ -39,7 +41,7 @@ void _esp32_usb_hardware_init()
 
     // OTG IOs config
     const usb_phy_otg_io_conf_t otg_io_conf = USB_PHY_SELF_POWERED_DEVICE(-1);
-    //if (config->self_powered)
+    // if (config->self_powered)
     {
         phy_conf.otg_io_conf = &otg_io_conf;
     }
@@ -49,6 +51,15 @@ void _esp32_usb_hardware_init()
     {
         ESP_LOGI(TAG, "Init USB Phy ok.");
     }
+}
+
+uint16_t adapter_ll_get_usb_sof()
+{
+    //USB0.gintsts |= USB_SOF;
+
+    volatile uint32_t dsts_reg = USB0.dsts;
+    uint16_t sof_value = (dsts_reg & USB_SOFFN_M) >> USB_SOFFN_S;
+    return sof_value;
 }
 
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input)
