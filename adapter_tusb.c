@@ -57,9 +57,6 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
     break;
 
   case INPUT_MODE_SLIPPI:
-    return (uint8_t const *)&ginputslippi_configuration_descriptor;
-    break;
-
   case INPUT_MODE_GCADAPTER:
     return (uint8_t const *)&ginput_configuration_descriptor;
     break;

@@ -87,7 +87,7 @@ const tusb_desc_device_t ginput_device_descriptor = {
     .iSerialNumber = 0x03,
     .bNumConfigurations = 0x01};
 
-/**** GameCube Adapter Configuration Descriptor ****/
+/**** GameCube Adapter Universal Configuration Descriptor ****/
 const uint8_t ginput_configuration_descriptor[] = {
     // Configuration number, interface count, string index, total length, attribute, power in mA
     TUD_CONFIG_DESCRIPTOR(1, 1, 0, 41, TUSB_DESC_CONFIG_ATT_SELF_POWERED, 500),
@@ -102,32 +102,6 @@ const uint8_t ginput_configuration_descriptor[] = {
     0x82,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(37),
-    8,
-
-    // Endpoint Descriptor
-    7,
-    TUSB_DESC_ENDPOINT,
-    0x01,
-    TUSB_XFER_INTERRUPT,
-    U16_TO_U8S_LE(6),
-    8,
-};
-
-/**** GameCube Adapter SLIPPI Configuration Descriptor ****/
-const uint8_t ginputslippi_configuration_descriptor[] = {
-    // Configuration number, interface count, string index, total length, attribute, power in mA
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, 41, TUSB_DESC_CONFIG_ATT_SELF_POWERED, 500),
-
-    // Interface
-    9, TUSB_DESC_INTERFACE, 0x00, 0x00, 0x02, TUSB_CLASS_HID, 0x00, 0x00, 0x00,
-    // HID Descriptor
-    9, HID_DESC_TYPE_HID, U16_TO_U8S_LE(0x0110), 0, 1, HID_DESC_TYPE_REPORT, U16_TO_U8S_LE(sizeof(gc_hid_report_descriptor)),
-    // Endpoint Descriptor
-    7,
-    TUSB_DESC_ENDPOINT,
-    0x82,
-    TUSB_XFER_INTERRUPT,
-    U16_TO_U8S_LE(37),
     1,
 
     // Endpoint Descriptor
@@ -136,7 +110,7 @@ const uint8_t ginputslippi_configuration_descriptor[] = {
     0x01,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(6),
-    1,
+    8,
 };
 
 
