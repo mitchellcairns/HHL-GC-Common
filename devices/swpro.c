@@ -188,7 +188,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x82,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    8,
+    1,
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -222,7 +222,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x83,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    8,
+    1,
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -257,7 +257,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x84,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    8,
+    1,
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -292,7 +292,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x85,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    8,
+    1,
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,

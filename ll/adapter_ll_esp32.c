@@ -53,13 +53,18 @@ void _esp32_usb_hardware_init()
     }
 }
 
-uint16_t adapter_ll_get_usb_sof()
+uint32_t adapter_ll_get_usb_sof()
 {
     //USB0.gintsts |= USB_SOF;
 
+    static uint32_t frame_storage = 0;
     volatile uint32_t dsts_reg = USB0.dsts;
-    uint16_t sof_value = (dsts_reg & USB_SOFFN_M) >> USB_SOFFN_S;
-    return sof_value;
+    uint32_t sof_value = (dsts_reg & USB_SOFFN_M) >> USB_SOFFN_S;
+
+    uint32_t diff = (sof_value >= frame_storage) ? (sof_value - frame_storage) : (0x7FFF-frame_storage);
+    frame_storage = sof_value;
+
+    return diff;
 }
 
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input)

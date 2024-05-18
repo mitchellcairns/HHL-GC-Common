@@ -38,7 +38,7 @@ uint8_t     _adapter_frames     = 0;
 uint32_t    _adapter_rate       = USBRATE_8;
 uint8_t     _adapter_loop_idx   = 0;
 
-void adapter_set_interval(usb_rate_t rate)
+void adapter_set_interval(uint32_t rate)
 {
     _adapter_rate = rate;
     switch(rate)
@@ -269,40 +269,48 @@ void adapter_timer_reset()
 
 void adapter_comms_task(uint32_t timestamp)
 {
-    static uint16_t frame_storage = 0;
+    static uint32_t total_frames_passed = 0;
     static interval_s adapter_interval = {0};
 
     static bool frame_requirement_met = false;
     static bool usb_requirement_met = false;
+    static bool timer_reset = false;
 
-    uint16_t sof_rd = 0;//adapter_ll_get_usb_sof();
-    uint16_t dif = sof_rd-frame_storage;
-    static uint16_t last_sof = 0;
 
-    if(dif >= _adapter_frames)
+    uint32_t frames_passed = adapter_ll_get_usb_sof();
+    total_frames_passed += frames_passed;
+
+    static bool init = false;
+    if(!init)
     {
+        joybus_itf_poll(&_adapter_joybus_inputs);
+        init = true;
+    }
+    else if(frames_passed > 0)
+    {
+        joybus_itf_poll(&_adapter_joybus_inputs);
+    }
+
+    if(total_frames_passed >= _adapter_frames)
+    {
+        total_frames_passed = 0;
         frame_requirement_met = true;
     }
 
-    if(interval_run(timestamp, _adapter_rate, &adapter_interval))
+    if(interval_resettable_run(timestamp, _adapter_rate, timer_reset, &adapter_interval))
     {
         usb_requirement_met = true;
     }
 
-    if(adapter_usb_is_clear(timestamp))// && frame_requirement_met && usb_requirement_met)
+    timer_reset = false;
+
+    if(adapter_usb_is_clear(timestamp) && usb_requirement_met && frame_requirement_met)
     {
-        joybus_itf_poll(&_adapter_joybus_inputs);
-        frame_storage           = sof_rd;
+        timer_reset = true;
         frame_requirement_met   = false;
         usb_requirement_met     = false;
         adapter_usb_unset_clear();
         adapter_usb_report(_adapter_joybus_inputs);
-    }
-
-    if(sof_rd > last_sof)
-    {
-        last_sof = sof_rd;
-        joybus_itf_poll(&_adapter_joybus_inputs);
     }
     
     #if (ADAPTER_MCU_TYPE == MCU_TYPE_RP2040)
