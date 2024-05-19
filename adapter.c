@@ -274,8 +274,6 @@ void adapter_comms_task(uint32_t timestamp)
 
     static bool frame_requirement_met = false;
     static bool usb_requirement_met = false;
-    static bool timer_reset = false;
-
 
     uint32_t frames_passed = adapter_ll_get_usb_sof();
     total_frames_passed += frames_passed;
@@ -297,16 +295,13 @@ void adapter_comms_task(uint32_t timestamp)
         frame_requirement_met = true;
     }
 
-    if(interval_resettable_run(timestamp, _adapter_rate, timer_reset, &adapter_interval))
+    if(interval_run(timestamp, _adapter_rate, &adapter_interval))
     {
         usb_requirement_met = true;
     }
 
-    timer_reset = false;
-
     if(adapter_usb_is_clear(timestamp) && usb_requirement_met && frame_requirement_met)
     {
-        timer_reset = true;
         frame_requirement_met   = false;
         usb_requirement_met     = false;
         adapter_usb_unset_clear();
