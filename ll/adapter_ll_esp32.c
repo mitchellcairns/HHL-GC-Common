@@ -53,7 +53,7 @@ void _esp32_usb_hardware_init()
     }
 }
 
-uint32_t adapter_ll_get_usb_sof()
+uint32_t adapter_ll_usb_get_sof_elapsed()
 {
     //USB0.gintsts |= USB_SOF;
 
@@ -61,10 +61,14 @@ uint32_t adapter_ll_get_usb_sof()
     volatile uint32_t dsts_reg = USB0.dsts;
     uint32_t sof_value = (dsts_reg & USB_SOFFN_M) >> USB_SOFFN_S;
 
-    uint32_t diff = (sof_value >= frame_storage) ? (sof_value - frame_storage) : (0x7FFF-frame_storage);
-    frame_storage = sof_value;
+    if(sof_value!=frame_storage)
+    {
+        uint32_t diff = (sof_value >= frame_storage) ? (sof_value - frame_storage) : (0x7FFF-frame_storage);
+        frame_storage = sof_value;
+        return diff;
+    }
 
-    return diff;
+    return 0;
 }
 
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input)
@@ -227,55 +231,6 @@ uint32_t adapter_ll_get_timestamp_us()
 
     if(t>0xFFFFFFFF) t-=0xFFFFFFFF;
     return (uint32_t)t;
-}
-
-void adapter_ll_usb_set_clear(int8_t itf, joybus_input_s *_adapter_joybus_inputs)
-{
-    if(xSemaphoreTake(boolMutex, portMAX_DELAY)) {
-        uint8_t clear = 0x00;
-
-        for(uint i = 0; i < 4; i++)
-        {
-            if(_adapter_joybus_inputs[i].port_itf==itf)
-            {
-                _adapter_joybus_inputs[i].usb_clear = true;
-            }
-        }
-
-        for(uint i = 0; i < 4; i++)
-        {
-            if(_adapter_joybus_inputs[i].port_itf<0)
-            {
-                clear |= (1<<i);
-            }
-            else
-            {
-                clear |= (_adapter_joybus_inputs[i].usb_clear<<i);
-            }
-        }
-
-        _ll_usb_free = (clear==0b1111) ? true : false;
-        xSemaphoreGive(boolMutex);
-    }
-}
-
-void adapter_ll_usb_unset_clear(joybus_input_s *_adapter_joybus_inputs)
-{
-
-    if(xSemaphoreTake(boolMutex, portMAX_DELAY)) {
-        for(uint i = 0; i < 4; i++)
-        {
-            _adapter_joybus_inputs[i].usb_clear = false;
-        }
-        _ll_usb_free = false;
-        xSemaphoreGive(boolMutex);
-    }
-}
-
-bool adapter_ll_usb_get_clear()
-{
-    bool tmp = _ll_usb_free;
-    return tmp;
 }
 
 #endif
