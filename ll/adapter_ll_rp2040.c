@@ -7,14 +7,6 @@ adapter_settings_s* _mem_settings_ptr = NULL;
 
 auto_init_mutex(rp2040_ll_mutex);
 
-void _rp2040_usb_task()
-{
-    while(1)
-    {
-        tud_task();
-    }
-}
-
 // Return if our SOF counter has incremented
 uint32_t adapter_ll_usb_get_sof_elapsed()
 {
@@ -171,6 +163,7 @@ uint32_t adapter_ll_get_timestamp_us()
 
 void adapter_ll_usb_task_start()
 {
+    // Unused here
     //multicore_launch_core1(_rp2040_usb_task);
 }
 

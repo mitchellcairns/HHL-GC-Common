@@ -312,7 +312,10 @@ void adapter_comms_task(uint32_t timestamp)
         adapter_usb_report(_adapter_joybus_inputs);
     }
 
+    #if(ADAPTER_MCU_TYPE==MCU_TYPE_RP2040)
     tud_task();
+    #endif
+    
     adapter_usb_idle();
     adapter_port_status_led(timestamp, _adapter_joybus_inputs);
 
