@@ -5,14 +5,30 @@
 volatile bool _save_flag = false;
 adapter_settings_s* _mem_settings_ptr = NULL;
 
-uint32_t adapter_ll_get_usb_sof()
+auto_init_mutex(rp2040_ll_mutex);
+
+void _rp2040_usb_task()
+{
+    while(1)
+    {
+        tud_task();
+    }
+}
+
+// Return if our SOF counter has incremented
+uint32_t adapter_ll_usb_get_sof_elapsed()
 {
     static uint32_t frame_storage = 0;
     uint32_t sof_value = usb_hw->sof_rd;
     
-    uint32_t diff = (sof_value >= frame_storage) ? (sof_value - frame_storage) : (0x7FF-frame_storage);
+    if (sof_value!=frame_storage)
+    {
+        uint32_t diff = (sof_value > frame_storage) ? (sof_value-frame_storage) : (0x7FF-frame_storage);
+        frame_storage = sof_value;
+        return diff;
+    }
 
-    return diff;
+    return 0;
 }
 
 void adapter_ll_write_settings_to_memory(adapter_settings_s *input)
@@ -155,46 +171,52 @@ uint32_t adapter_ll_get_timestamp_us()
 
 void adapter_ll_usb_task_start()
 {
-    // Unused
+    //multicore_launch_core1(_rp2040_usb_task);
 }
 
 volatile bool _ll_usb_free = false;
 
 void adapter_ll_usb_set_clear(int8_t itf, joybus_input_s *_adapter_joybus_inputs)
 {
-    uint8_t clear = 0x00;
-
-    for(uint i = 0; i < 4; i++)
+    mutex_enter_blocking(&rp2040_ll_mutex);
     {
-        if(_adapter_joybus_inputs[i].port_itf==itf)
-        {
-            _adapter_joybus_inputs[i].usb_clear = true;
-        }
-    }
+        uint8_t clear = 0x00;
 
-    for(uint i = 0; i < 4; i++)
-    {
-        if(_adapter_joybus_inputs[i].port_itf<0)
+        for(uint i = 0; i < 4; i++)
         {
-            clear |= (1<<i);
+            if(_adapter_joybus_inputs[i].port_itf==itf)
+            {
+                //_adapter_joybus_inputs[i].usb_clear = true;
+            }
         }
-        else
-        {
-            clear |= (_adapter_joybus_inputs[i].usb_clear<<i);
-        }
-    }
 
-    _ll_usb_free = (clear==0b1111) ? true : false;
+        for(uint i = 0; i < 4; i++)
+        {
+            if(_adapter_joybus_inputs[i].port_itf<0)
+            {
+                clear |= (1<<i);
+            }
+            else
+            {
+                //clear |= (_adapter_joybus_inputs[i].usb_clear<<i);
+            }
+        }
+
+        _ll_usb_free = (clear==0b1111) ? true : false;
+    }
+    mutex_exit(&rp2040_ll_mutex);
 }
 
 void adapter_ll_usb_unset_clear(joybus_input_s *_adapter_joybus_inputs)
 {
-    for(uint i = 0; i < 4; i++)
-    {
-        _adapter_joybus_inputs[i].usb_clear = false;
-    }
+    mutex_enter_blocking(&rp2040_ll_mutex);
+        for(uint i = 0; i < 4; i++)
+        {
+            //_adapter_joybus_inputs[i].usb_clear = false;
+        }
 
-    _ll_usb_free = false;
+        _ll_usb_free = false;
+    mutex_exit(&rp2040_ll_mutex);
 }
 
 bool adapter_ll_usb_get_clear()

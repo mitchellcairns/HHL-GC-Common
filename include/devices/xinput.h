@@ -48,7 +48,8 @@ typedef struct
 	uint8_t reserved_1[6];
 } __attribute__ ((packed)) xid_input_s;
 
-void xinput_hid_idle(joybus_input_s *joybus_data);
+bool xinput_usb_ready(void);
+void xinput_hid_idle(void);
 void xinput_hid_report(joybus_input_s *joybus_data);
 
 #endif

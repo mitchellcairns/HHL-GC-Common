@@ -4,18 +4,19 @@
 
 bool _gc_first = false;
 bool _gc_enable = false;
-static bool _gc_ready = false;
 
-void gcinput_set_ready(bool ready)
+bool _gc_usb_ready = false;
+
+bool gcinput_usb_ready()
 {
-    _gc_ready = ready;
+    return _gc_usb_ready;
 }
 
-void gcinput_hid_idle(joybus_input_s *joybus_data)
+void gcinput_hid_idle()
 {
-    if(!_gc_ready)
+    if(!_gc_usb_ready)
     {
-        _gc_ready = tud_ginput_ready();
+        _gc_usb_ready = tud_ginput_ready();
     }
 }
 
@@ -76,8 +77,6 @@ void gcinput_hid_report(joybus_input_s *joybus_data)
         memcpy(&buffer[29], &data[3], 8);
     }
 
-    if (tud_ginput_ready())
-    {
-        tud_ginput_report(0, buffer, 37);
-    }
+    tud_ginput_report(0, buffer, 37);
+    _gc_usb_ready = false;
 }

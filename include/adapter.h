@@ -3,6 +3,8 @@
 
 #include "adapter_includes.h"
 
+void adapter_usb_set_new_frame();
+
 void adapter_timer_reset();
 
 bool adapter_usb_is_clear();

@@ -74,7 +74,7 @@ typedef enum
 {
     USBRATE_8 = 8333,
     USBRATE_4 = 4166,
-    USBRATE_1 = 500,
+    USBRATE_1 = 1000,
 } usb_rate_t;
 
 typedef enum
@@ -140,8 +140,6 @@ typedef struct
     };
 
     int port_itf;
-    bool port_ready;
-    bool usb_clear;
 } joybus_input_s;
 
 typedef struct

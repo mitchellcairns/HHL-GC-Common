@@ -1,5 +1,8 @@
 #include "xinput.h"
 
+uint8_t _xinput_usb_ready_flags = 0b0000;
+uint8_t _xinput_usb_ready = false;
+
 short sign_axis(uint8_t input_axis)
 {
 
@@ -20,25 +23,40 @@ short sign_axis(uint8_t input_axis)
     return (short)start;
 }
 
-void xinput_hid_idle(joybus_input_s *joybus_data)
+bool xinput_usb_ready()
 {
-    if (!joybus_data[0].port_ready && (joybus_data[0].port_itf > -1))
-        joybus_data[0].port_ready = tud_xinput_n_ready(joybus_data[0].port_itf);
+    return _xinput_usb_ready;
+}
 
-    #if (ADAPTER_PORT_COUNT>1)
-    if (!joybus_data[1].port_ready && (joybus_data[1].port_itf > -1))
-        joybus_data[1].port_ready = tud_xinput_n_ready(joybus_data[1].port_itf);
+void xinput_hid_idle()
+{
+    if(_xinput_usb_ready) return;
+
+    if(!(_xinput_usb_ready_flags&0b1000))
+        _xinput_usb_ready_flags |= tud_xinput_n_ready(0) << 3;
+
+    #if(ADAPTER_PORT_COUNT>1)
+    if(!(_xinput_usb_ready_flags&0b100))
+        _xinput_usb_ready_flags |= tud_xinput_n_ready(1) << 2;
+    #else
+        _xinput_usb_ready_flags |= 1 << 2;
     #endif
 
-    #if (ADAPTER_PORT_COUNT>2)
-    if (!joybus_data[2].port_ready && (joybus_data[2].port_itf > -1))
-        joybus_data[2].port_ready = tud_xinput_n_ready(joybus_data[2].port_itf);
+    #if(ADAPTER_PORT_COUNT>2)
+    if(!(_xinput_usb_ready_flags&0b10))
+        _xinput_usb_ready_flags |= tud_xinput_n_ready(2) << 1;
+    #else
+        _xinput_usb_ready_flags |= 1 << 1;
     #endif
 
-    #if (ADAPTER_PORT_COUNT>3)
-    if (!joybus_data[3].port_ready && (joybus_data[3].port_itf > -1))
-        joybus_data[3].port_ready = tud_xinput_n_ready(joybus_data[3].port_itf);
+    #if(ADAPTER_PORT_COUNT>3)
+    if(!(_xinput_usb_ready_flags&0b1))
+        _xinput_usb_ready_flags |= tud_xinput_n_ready(3);
+    #else
+        _xinput_usb_ready_flags |= 1;
     #endif
+
+    _xinput_usb_ready = (_xinput_usb_ready_flags==0b1111) ? true : false;
 }
 
 void xinput_hid_report(joybus_input_s *joybus_data)
@@ -79,10 +97,9 @@ void xinput_hid_report(joybus_input_s *joybus_data)
         data[itf].analog_trigger_l = (joybus_data[i].button_l) ? 255 : joybus_data[i].analog_trigger_l;
         data[itf].analog_trigger_r = (joybus_data[i].button_r) ? 255 : joybus_data[i].analog_trigger_r;
 
-        if(joybus_data[i].port_ready)
-        {
-            tud_xinput_n_report(itf, &data[itf], XID_REPORT_LEN);
-            joybus_data[i].port_ready = false;
-        }
+        tud_xinput_n_report(itf, &data[itf], XID_REPORT_LEN);
     }
+
+    _xinput_usb_ready = false;
+    _xinput_usb_ready_flags = 0;
 }

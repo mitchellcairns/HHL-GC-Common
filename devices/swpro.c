@@ -188,7 +188,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x82,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1,
+    1, // Interval
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -213,7 +213,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     HID_DESC_TYPE_HID,
     U16_TO_U8S_LE(0x0111),
     0,
-    1,
+    1, // Interval
     HID_DESC_TYPE_REPORT,
     U16_TO_U8S_LE(sizeof(swpro_hid_report_descriptor)),
     // Endpoint Descriptor
@@ -222,7 +222,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x83,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1,
+    1, // Interval
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -257,7 +257,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x84,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1,
+    1, // Interval
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -292,7 +292,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x85,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1,
+    1, // Interval
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -310,28 +310,44 @@ const uint8_t swpro_configuration_descriptor[] = {
 bool mac_sent = false;
 bool blank_sent = false;
 
-uint32_t _timeout = 0;
+// Set flags
+uint8_t _swpro_usb_ready_flags = 0b0000;
+bool _swpro_usb_ready = false;
 
-void swpro_hid_idle(joybus_input_s *joybus_data)
+bool swpro_usb_ready(void)
 {
-    
-    if (!joybus_data[0].port_ready && (joybus_data[0].port_itf > -1))
-        joybus_data[0].port_ready = tud_hid_n_ready(joybus_data[0].port_itf);
+    return _swpro_usb_ready;
+}
+
+void swpro_hid_idle(void)
+{
+    if(_swpro_usb_ready) return;
+
+    if(!(_swpro_usb_ready_flags&0b1000))
+        _swpro_usb_ready_flags |= tud_hid_n_ready(0) << 3;
 
     #if(ADAPTER_PORT_COUNT>1)
-    if (!joybus_data[1].port_ready && (joybus_data[1].port_itf > -1))
-        joybus_data[1].port_ready = tud_hid_n_ready(joybus_data[1].port_itf);
+    if(!(_swpro_usb_ready_flags&0b100))
+        _swpro_usb_ready_flags |= tud_hid_n_ready(1) << 2;
+    #else
+        _swpro_usb_ready_flags |= 1 << 2;
     #endif
 
     #if(ADAPTER_PORT_COUNT>2)
-    if (!joybus_data[2].port_ready && (joybus_data[2].port_itf > -1))
-        joybus_data[2].port_ready = tud_hid_n_ready(joybus_data[2].port_itf);
+    if(!(_swpro_usb_ready_flags&0b10))
+        _swpro_usb_ready_flags |= tud_hid_n_ready(2) << 1;
+    #else
+        _swpro_usb_ready_flags |= 1 << 1;
     #endif
 
     #if(ADAPTER_PORT_COUNT>3)
-    if (!joybus_data[3].port_ready && (joybus_data[3].port_itf > -1))
-        joybus_data[3].port_ready = tud_hid_n_ready(joybus_data[3].port_itf);
+    if(!(_swpro_usb_ready_flags&0b1))
+        _swpro_usb_ready_flags |= tud_hid_n_ready(3);
+    #else
+        _swpro_usb_ready_flags |= 1;
     #endif
+
+    _swpro_usb_ready = (_swpro_usb_ready_flags==0b1111) ? true : false;
 }
 
 #define CAP(x, min_val, max_val) ((x) < (min_val) ? (min_val) : ((x) > (max_val) ? (max_val) : (x)))
@@ -396,10 +412,9 @@ void swpro_hid_report(joybus_input_s *joybus_data)
     data[itf].rs_x = (uint16_t) rx;
     data[itf].rs_y = (uint16_t) ry;
 
-    if(joybus_data[i].port_ready)
-    {
-      switch_commands_process(itf, &(data[itf]));
-      joybus_data[i].port_ready = false;
-    }
+    switch_commands_process(itf, &(data[itf]));
   }
+
+    _swpro_usb_ready        = false;
+    _swpro_usb_ready_flags  = 0;
 }

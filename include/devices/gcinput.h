@@ -48,8 +48,8 @@ typedef struct
 
 } __attribute__ ((packed)) gc_input_s;
 
-void gcinput_set_ready(bool ready);
-void gcinput_hid_idle(joybus_input_s *joybus_data);
+bool gcinput_usb_ready(void);
+void gcinput_hid_idle(void);
 void gcinput_hid_report(joybus_input_s *joybus_data);
 
 #endif

@@ -4,51 +4,20 @@ input_mode_t _adapter_input_mode = INPUT_MODE_SWPRO;
 joybus_input_s *_adapter_joybus_inputs = NULL;
 
 typedef void (*usb_cb_t)(joybus_input_s *);
-typedef void (*usb_idle_cb_t)(joybus_input_s *);
+typedef void (*usb_idle_cb_t)(void);
+typedef bool (*usb_ready_cb_t)(void);
 
 usb_cb_t _usb_hid_cb = NULL;
 usb_idle_cb_t _usb_idle_cb = NULL;
+usb_ready_cb_t _usb_ready_cb = NULL;
 
-
-// This is how many times 
+#define FRAMES_OVERFLOW 24
 uint8_t     _adapter_frames     = 0;
 uint32_t    _adapter_rate       = USBRATE_8;
-uint8_t     _adapter_loop_idx   = 0;
-uint32_t    _total_frames_passed = 0;
-
-// This is called when we get a report valid
-void adapter_usb_set_clear(uint8_t itf)
-{
-    _total_frames_passed = 0;
-    adapter_ll_usb_set_clear(itf, _adapter_joybus_inputs);
-}
-
-bool adapter_usb_is_clear(uint32_t timestamp)
-{
-    static interval_s s = {0};
-    bool clear = adapter_ll_usb_get_clear();
-
-    if(interval_resettable_run(timestamp, 100000, clear, &s))
-    {
-        adapter_usb_set_clear(0);
-        adapter_usb_set_clear(1);
-        adapter_usb_set_clear(2);
-        adapter_usb_set_clear(3);
-        return true;
-    }
-
-    return clear;
-}
-
-
-void adapter_usb_unset_clear()
-{
-    adapter_ll_usb_unset_clear(_adapter_joybus_inputs);
-}
 
 void adapter_set_interval(uint32_t rate)
 {
-    _adapter_rate = rate;
+    _adapter_rate = (uint32_t) rate;
     switch(rate)
     {
         case USBRATE_1:
@@ -58,7 +27,7 @@ void adapter_set_interval(uint32_t rate)
         _adapter_frames = 4;
         break;
         case USBRATE_8:
-        _adapter_frames = 7;
+        _adapter_frames = 8;
         break;
     }
 }
@@ -200,24 +169,28 @@ bool adapter_usb_start(input_mode_t mode)
     case INPUT_MODE_GCADAPTER:
         _usb_hid_cb = gcinput_hid_report;
         _usb_idle_cb = gcinput_hid_idle;
+        _usb_ready_cb = gcinput_usb_ready;
         adapter_set_interval(USBRATE_8);
         break;
 
     case INPUT_MODE_SLIPPI:
         _usb_hid_cb = gcinput_hid_report;
-        //_usb_idle_cb = gcinput_hid_idle;
+        _usb_idle_cb = gcinput_hid_idle;
+        _usb_ready_cb = gcinput_usb_ready;
         adapter_set_interval(USBRATE_1);
         break;
 
     case INPUT_MODE_SWPRO:
         _usb_hid_cb = swpro_hid_report;
         _usb_idle_cb = swpro_hid_idle;
+        _usb_ready_cb = swpro_usb_ready;
         adapter_set_interval(USBRATE_8);
         break;
 
     case INPUT_MODE_XINPUT:
         _usb_hid_cb = xinput_hid_report;
         _usb_idle_cb = xinput_hid_idle;
+        _usb_ready_cb = xinput_usb_ready;
         adapter_set_interval(USBRATE_1);
         break;
     }
@@ -232,11 +205,18 @@ void adapter_usb_report(joybus_input_s *input)
   _usb_hid_cb(input);
 }
 
-void adapter_usb_idle(joybus_input_s *input)
+void adapter_usb_idle()
 {
   if(!_usb_idle_cb) return;
 
-  _usb_idle_cb(input);
+  _usb_idle_cb();
+}
+
+bool adapter_usb_ready()
+{
+    if(!_usb_ready_cb) return false;
+
+    return _usb_ready_cb();
 }
 
 void adapter_port_status_led(uint32_t timestamp, joybus_input_s *input)
@@ -266,60 +246,74 @@ void adapter_port_status_led(uint32_t timestamp, joybus_input_s *input)
     }
 }
 
-interval_s _i_state_timer = {.last_time = 0, .this_time = 0};
-bool _timer_reset = false;
-
-void adapter_timer_reset()
-{
-    if(!_timer_reset)
-        _timer_reset = true;
-}
-
+bool _adapter_ready = false;
 void adapter_comms_task(uint32_t timestamp)
 {
-    
+
+    //if(!_adapter_ready)
+    //{
+    //    _adapter_ready = adapter_usb_ready();
+    //    adapter_usb_idle();
+    //    tud_task();
+    //    return;
+    //}
+
     static interval_s adapter_interval = {0};
+    
+    static uint32_t _total_frames_passed = 0;
+    static bool     _timer_state_met    = false;
+    static bool     _frame_state_met    = false;
+    static bool     sof_caught = false;
 
-    static bool frame_requirement_met = false;
-    static bool usb_requirement_met = false;
+    uint32_t sof_elapsed = adapter_ll_usb_get_sof_elapsed();
 
-    uint32_t frames_passed = adapter_ll_get_usb_sof();
-    _total_frames_passed += (frames_passed>0) ? 1 : 0;
+    sof_caught |= (sof_elapsed>0) ? true : false;
 
-    if(interval_run(timestamp, _adapter_rate, &adapter_interval))
+    if(!_timer_state_met)
     {
-        usb_requirement_met = true;
-    }
-
-    if(_total_frames_passed >= _adapter_frames)
-    {
-        frame_requirement_met = true;
+        if(_adapter_rate == USBRATE_1) 
+            _timer_state_met = true;
+        else if(interval_run(timestamp, _adapter_rate, &adapter_interval))
+            _timer_state_met = true;
     }
 
     static bool init = false;
     if(!init)
     {
+        sof_caught = false;
         joybus_itf_poll(&_adapter_joybus_inputs);
         init = true;
     }
-    else if(frames_passed > 0)
-    {
-        joybus_itf_poll(&_adapter_joybus_inputs);
+    else if(sof_caught)
+    {   
+        sof_caught = false;
+        
+        if(_total_frames_passed < _adapter_frames)
+            joybus_itf_poll(&_adapter_joybus_inputs);
+        else if(_total_frames_passed >= FRAMES_OVERFLOW)
+        {
+            _total_frames_passed = 0;
+            joybus_itf_poll(&_adapter_joybus_inputs);
+        }
+        
+        _total_frames_passed += 1;
+
+        if(_total_frames_passed >= _adapter_frames)
+        {
+            _frame_state_met = true;
+        }
     }
 
-    if(adapter_usb_is_clear(timestamp) && usb_requirement_met && frame_requirement_met)
+    if(_timer_state_met && adapter_usb_ready() && _frame_state_met)
     {
-        frame_requirement_met   = false;
-        usb_requirement_met     = false;
-        adapter_usb_unset_clear();
+        _total_frames_passed = 0;
+        _timer_state_met    = false;
+        _frame_state_met    = false;
         adapter_usb_report(_adapter_joybus_inputs);
     }
-    
-    #if (ADAPTER_MCU_TYPE == MCU_TYPE_RP2040)
-    tud_task();
-    #endif
 
-    adapter_usb_idle(_adapter_joybus_inputs);
+    tud_task();
+    adapter_usb_idle();
     adapter_port_status_led(timestamp, _adapter_joybus_inputs);
 
 }

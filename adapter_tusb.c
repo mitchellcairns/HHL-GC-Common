@@ -90,17 +90,17 @@ void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_
   case INPUT_MODE_SLIPPI:
     if (report[0] == 0x21)
     {
-      adapter_usb_set_clear(0);
-      adapter_usb_set_clear(1);
-      adapter_usb_set_clear(2);
-      adapter_usb_set_clear(3);
+      //adapter_usb_set_clear(0);
+      //adapter_usb_set_clear(1);
+      //adapter_usb_set_clear(2);
+      //adapter_usb_set_clear(3);
     }
     break;
 
   case INPUT_MODE_SWPRO:
     if ((report[0] == 0x30) || (report[0] == 0x21))
     {
-      adapter_usb_set_clear(instance);
+      //adapter_usb_set_clear(instance);
     }
     break;
 
@@ -109,11 +109,14 @@ void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_
   case INPUT_MODE_XINPUT:
     if ((report[0] == 0x00))
     {
-      adapter_usb_set_clear(instance);
+      //adapter_usb_set_new_frame();
+      //adapter_usb_set_clear(instance);
     }
 
     break;
   }
+
+  //adapter_usb_set_new_frame();
 }
 
 // Invoked when received SET_REPORT control request or
