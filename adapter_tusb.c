@@ -135,10 +135,13 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     {
       if ((buffer[0] == 0x11))
       {
-        joybus_itf_enable_rumble(0, (buffer[1] > 0));
-        joybus_itf_enable_rumble(1, (buffer[2] > 0));
-        joybus_itf_enable_rumble(2, (buffer[3] > 0));
-        joybus_itf_enable_rumble(3, (buffer[4] > 0));
+        // Each port byte uses the GameCube motor encoding:
+        // 0x00 = off, 0x01 = on, 0x02 = brake (stop quickly).
+        // Only bit 0 runs the motor, so brake must not count as on.
+        joybus_itf_enable_rumble(0, (buffer[1] & 0x01));
+        joybus_itf_enable_rumble(1, (buffer[2] & 0x01));
+        joybus_itf_enable_rumble(2, (buffer[3] & 0x01));
+        joybus_itf_enable_rumble(3, (buffer[4] & 0x01));
       }
     }
     break;
