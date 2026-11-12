@@ -196,11 +196,18 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     // HID_REPORT_TYPE_OUTPUT from 0.17. Accept both.
     if (!report_id && ((report_type == HID_REPORT_TYPE_INVALID) || (report_type == HID_REPORT_TYPE_OUTPUT)))
     {
-      if (buffer[0] == SW_OUT_ID_RUMBLE)
+      if (bufsize == 0) break;
+
+      // Rumble comes in two reports: on its own (0x10) and alongside a
+      // command (0x01). It is taken in here, as it arrives, because each
+      // rumble word can build on the one before and must be seen once, in order.
+      if (((buffer[0] == SW_OUT_ID_RUMBLE) || (buffer[0] == SW_OUT_ID_RUMBLE_CMD)) && (bufsize >= 6))
       {
         rumble_translate(instance, &buffer[2]);
       }
-      else
+
+      // Anything that needs a reply waits for the interface's next report slot
+      if (buffer[0] != SW_OUT_ID_RUMBLE)
       {
         switch_commands_future_handle(instance, buffer[0], buffer, bufsize);
       }

@@ -1,10 +1,30 @@
 #include "switch_commands.h"
 
 // This C file handles various Switch gamepad commands (OUT reports)
-static uint8_t _switch_in_command_buffer[4][64] = {0};
-static uint8_t _switch_in_report_id[4] = {0};
-static uint16_t _switch_in_command_len[4] = {64,64,64,64};
-static bool _switch_in_command_got[4] = {0};
+
+// OUT reports from the host wait here until the interface's next input report
+// slot. This is a queue rather than a single slot so that commands arriving
+// close together don't overwrite each other (as NS-LIB-HID does).
+//
+// One side writes (the USB callback) and the other reads (the report loop),
+// possibly on different cores, so each side only ever changes its own index.
+#define SW_CMD_FIFO_DEPTH 8 // Must be a power of two
+
+typedef struct
+{
+  uint8_t report_id;
+  uint16_t len;
+  uint8_t data[SW_REPORT_SIZE];
+} sw_pending_s;
+
+static sw_pending_s _switch_fifo[4][SW_CMD_FIFO_DEPTH];
+static volatile uint8_t _switch_fifo_head[4] = {0}; // Next entry to read
+static volatile uint8_t _switch_fifo_tail[4] = {0}; // Next entry to write
+
+// An interface with no controller is not serviced. If it has been left alone
+// for this long, only the newest command it was sent is still worth answering.
+#define SW_CMD_IDLE_US 100000
+static uint32_t _switch_last_process_us[4] = {0};
 
 uint8_t _switch_reporting_mode[4] = {0x3F,0x3F,0x3F,0x3F};
 
@@ -58,8 +78,28 @@ void set_timer(uint8_t itf)
 
 void set_battconn(uint8_t itf)
 {
-  // Always set to USB connected
-  _switch_command_buffer[itf][1] = 0x01;
+  // Battery full, not charging, powered over USB. This is what NS-LIB-HID
+  // reports for a wired device with no battery. Bits 5-7 are the battery level
+  // (4 = full) and bit 0 is external power. The old value, 0x01, read as an
+  // empty battery.
+  _switch_command_buffer[itf][1] = 0x81;
+}
+
+// Buttons and sticks, as they sit in both the 0x30 input report and the 0x21
+// command reply. Each stick is two 12-bit values packed into three bytes.
+void set_inputdata(uint8_t itf, const sw_input_s *input_data)
+{
+  _switch_command_buffer[itf][2] = input_data->right_buttons;
+  _switch_command_buffer[itf][3] = input_data->shared_buttons;
+  _switch_command_buffer[itf][4] = input_data->left_buttons;
+
+  _switch_command_buffer[itf][5]   = (input_data->ls_x & 0xFF);
+  _switch_command_buffer[itf][6]   = ((input_data->ls_x & 0xF00) >> 8) | ((input_data->ls_y & 0xF) << 4);
+  _switch_command_buffer[itf][7]   = (input_data->ls_y & 0xFF0) >> 4;
+
+  _switch_command_buffer[itf][8]   = (input_data->rs_x & 0xFF);
+  _switch_command_buffer[itf][9]   = ((input_data->rs_x & 0xF00) >> 8) | ((input_data->rs_y & 0xF) << 4);
+  _switch_command_buffer[itf][10]  = (input_data->rs_y & 0xFF0) >> 4;
 }
 
 void set_devinfo(uint8_t itf)
@@ -80,7 +120,13 @@ void set_devinfo(uint8_t itf)
   _switch_command_buffer[itf][16] = 0x03; // Controller ID primary (Pro Controller)
   _switch_command_buffer[itf][17] = 0x02; // Controller ID secondary
 
-  /*_switch_command_buffer[18-23] = MAC ADDRESS;*/
+  // This interface's MAC address. Here it goes most significant byte first,
+  // the reverse of the 0x81 info reply and the pairing reply, which send the
+  // stored bytes in order. It used to be left as zeros for every controller.
+  for(uint8_t i = 0; i < 6; i++)
+  {
+    _switch_command_buffer[itf][18+i] = global_loaded_settings.switch_mac_address[itf][5-i];
+  }
 
   _switch_command_buffer[itf][24] = 0x01;
   _switch_command_buffer[itf][25] = 0x02; // It's 2 now? Ok.
@@ -112,24 +158,237 @@ void set_shipmode(uint8_t ship_mode)
   // Unhandled.
 }
 
-bool shouldControllerRumble(const uint8_t *data) {
+/**
+ * HD rumble
+ *
+ * The Switch sends rumble as a 32-bit word in one of several encodings. Some
+ * give the amplitude outright, and others only say how it changes from the
+ * word before ("add 4", "subtract 1", "set to 240"), with up to three steps
+ * in one word. A GameCube motor is only on or off, so this follows the
+ * amplitude of the high and low bands through every encoding, the same way
+ * NS-LIB-HID decodes them, and reports whether any step of the word is above
+ * silence. Frequency is not needed for that and is left out.
+ *
+ * The old check only understood the outright encoding, so rumble that a game
+ * sent in the other encodings was lost or cut off.
+ */
 
-    bool lbd = data[3] & 0x80;
-    bool hbd = data[1] & 0x8;
+// What a 5-bit command does to an amplitude
+#define SW_RUMBLE_IGNORE      0 // Leave it
+#define SW_RUMBLE_DEFAULT     1 // Back to the default (silent)
+#define SW_RUMBLE_SUBSTITUTE  2 // Replace it with the value
+#define SW_RUMBLE_SUM         3 // Add the value, limited to 0..255
 
-    // Get High band amplitude
-    uint8_t hba = (data[1] & 0xFE);
-    uint8_t lba = (data[3] & 0x7F);
-    
-    return ( (hba>1) && !hbd) || ((lba>0x40) && !lbd);
+typedef struct
+{
+  uint8_t action;
+  int16_t value;
+} sw_rumble_cmd_s;
+
+// The amplitude half of NS-LIB-HID's ns_lib_haptic_cmd_table
+static const sw_rumble_cmd_s _switch_rumble_cmds[32] = {
+  {SW_RUMBLE_DEFAULT, 0},
+  {SW_RUMBLE_SUBSTITUTE, 0},   {SW_RUMBLE_SUBSTITUTE, 240}, {SW_RUMBLE_SUBSTITUTE, 224},
+  {SW_RUMBLE_SUBSTITUTE, 208}, {SW_RUMBLE_SUBSTITUTE, 192}, {SW_RUMBLE_SUBSTITUTE, 176},
+  {SW_RUMBLE_SUBSTITUTE, 160}, {SW_RUMBLE_SUBSTITUTE, 144}, {SW_RUMBLE_SUBSTITUTE, 128},
+  {SW_RUMBLE_SUBSTITUTE, 112}, {SW_RUMBLE_SUBSTITUTE, 96},
+  {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0},
+  {SW_RUMBLE_SUM, 4},  {SW_RUMBLE_SUM, 4},  {SW_RUMBLE_SUM, 4},
+  {SW_RUMBLE_SUM, 1},  {SW_RUMBLE_SUM, 1},  {SW_RUMBLE_SUM, 1},
+  {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0}, {SW_RUMBLE_IGNORE, 0},
+  {SW_RUMBLE_SUM, -1}, {SW_RUMBLE_SUM, -1}, {SW_RUMBLE_SUM, -1},
+  {SW_RUMBLE_SUM, -4}, {SW_RUMBLE_SUM, -4}, {SW_RUMBLE_SUM, -4},
+};
+
+// Amplitudes run from 0 to 255 on a logarithmic scale. 0 and 1 are silent.
+#define SW_RUMBLE_AUDIBLE 2
+
+typedef struct
+{
+  uint8_t hi_amp;     // High band amplitude after the last word
+  uint8_t lo_amp;     // Low band amplitude after the last word
+  uint32_t last_data; // The last word's 30 data bits; a repeat is not applied again
+  bool on;            // Whether the last decoded word had anything audible in it
+} sw_rumble_s;
+
+// One per controller. Both bands start just at the edge of audible.
+static sw_rumble_s _switch_rumble[4] = {
+  {SW_RUMBLE_AUDIBLE, SW_RUMBLE_AUDIBLE, 0, false},
+  {SW_RUMBLE_AUDIBLE, SW_RUMBLE_AUDIBLE, 0, false},
+  {SW_RUMBLE_AUDIBLE, SW_RUMBLE_AUDIBLE, 0, false},
+  {SW_RUMBLE_AUDIBLE, SW_RUMBLE_AUDIBLE, 0, false},
+};
+
+// Applies one 5-bit command to an amplitude
+static uint8_t _switch_rumble_apply(uint8_t cmd, uint8_t current)
+{
+  const sw_rumble_cmd_s *c = &_switch_rumble_cmds[cmd & 31];
+  int32_t result;
+
+  switch(c->action)
+  {
+    case SW_RUMBLE_IGNORE:
+      return current;
+
+    case SW_RUMBLE_SUBSTITUTE:
+      return (uint8_t) c->value;
+
+    case SW_RUMBLE_SUM:
+      result = (int32_t) current + c->value;
+      if(result < 0) result = 0;
+      if(result > 255) result = 255;
+      return (uint8_t) result;
+
+    default:
+      return 0;
+  }
 }
 
-// Translate and handle rumble
+// Turns the host's 7-bit amplitude code into the 0..255 scale. The code is in
+// three sections with different step sizes.
+static uint8_t _switch_rumble_amp(uint8_t code)
+{
+  code &= 127;
+
+  if(code == 0) return 0;
+  if(code < 16) return (uint8_t) (8 * code + 7);
+  if(code < 32) return (uint8_t) (2 * code + 97);
+  return (uint8_t) (code + 128);
+}
+
+// True when either band is above silence
+static bool _switch_rumble_audible(const sw_rumble_s *s)
+{
+  return (s->hi_amp >= SW_RUMBLE_AUDIBLE) || (s->lo_amp >= SW_RUMBLE_AUDIBLE);
+}
+
+// Applies one pair of 5-bit commands (high band, low band)
+static bool _switch_rumble_step(sw_rumble_s *s, uint8_t hi_cmd, uint8_t lo_cmd)
+{
+  s->hi_amp = _switch_rumble_apply(hi_cmd, s->hi_amp);
+  s->lo_amp = _switch_rumble_apply(lo_cmd, s->lo_amp);
+  return _switch_rumble_audible(s);
+}
+
+// Decodes one rumble word. Returns true if the motor should run.
+static bool _switch_rumble_decode(sw_rumble_s *s, uint32_t word)
+{
+  const uint32_t data = word & 0x3FFFFFFF;
+  const uint8_t format = (uint8_t) (word >> 30);
+  bool on = false;
+
+  // How many pairs of 5-bit commands the word holds, if it is that kind
+  uint8_t five_bit_pairs = 0;
+
+  switch(format)
+  {
+    // Stop
+    case 0:
+      s->hi_amp = 0;
+      return false;
+
+    case 1:
+      if((data & 0xFFFFF) == 0)
+      {
+        five_bit_pairs = 1;
+      }
+      else if((data & 0x3) == 0)
+      {
+        // Both amplitudes given outright
+        s->hi_amp = _switch_rumble_amp((uint8_t) (word >> 9));
+        s->lo_amp = _switch_rumble_amp((uint8_t) (word >> 23));
+        return _switch_rumble_audible(s);
+      }
+      else if((data & 0x2) == 0x2)
+      {
+        // One value given outright, then two pairs of commands. The value is
+        // an amplitude or a frequency, for the high or the low band.
+        const bool high_band = word & 0x1;
+        const bool is_frequency = word & 0x4;
+
+        if(!is_frequency)
+        {
+          if(high_band) s->hi_amp = _switch_rumble_amp((uint8_t) (word >> 23));
+          else          s->lo_amp = _switch_rumble_amp((uint8_t) (word >> 23));
+        }
+        on |= _switch_rumble_audible(s);
+        on |= _switch_rumble_step(s, (uint8_t) (word >> 13), (uint8_t) (word >> 18));
+        on |= _switch_rumble_step(s, (uint8_t) (word >> 3),  (uint8_t) (word >> 8));
+        return on;
+      }
+      else
+      {
+        // Not a known encoding: nothing changes
+        return s->on;
+      }
+      break;
+
+    case 2:
+      if((data & 0x3FF) == 0)
+      {
+        five_bit_pairs = 2;
+      }
+      else
+      {
+        // One band's amplitude given outright with a command for the other
+        // band, then one pair of commands
+        const bool high_band = word & 0x1;
+        const uint8_t amp = _switch_rumble_amp((uint8_t) (word >> 23));
+        const uint8_t other_cmd = (uint8_t) (word >> 18);
+
+        if(high_band)
+        {
+          s->hi_amp = amp;
+          s->lo_amp = _switch_rumble_apply(other_cmd, s->lo_amp);
+        }
+        else
+        {
+          s->lo_amp = amp;
+          s->hi_amp = _switch_rumble_apply(other_cmd, s->hi_amp);
+        }
+        on |= _switch_rumble_audible(s);
+        on |= _switch_rumble_step(s, (uint8_t) (word >> 8), (uint8_t) (word >> 13));
+        return on;
+      }
+      break;
+
+    default:
+    case 3:
+      five_bit_pairs = 3;
+      break;
+  }
+
+  // One, two or three pairs of 5-bit commands. The first pair sits in the
+  // highest bits.
+  for(uint8_t i = 0; i < five_bit_pairs; i++)
+  {
+    const uint8_t shift = (uint8_t) (20 - (10 * i));
+    on |= _switch_rumble_step(s, (uint8_t) (word >> shift), (uint8_t) (word >> (shift + 5)));
+  }
+
+  return on;
+}
+
+// Translate and handle rumble. `data` points at the four bytes of one rumble
+// word (the left motor's; a GameCube controller has one motor). Every word has
+// to come through here once, in the order the host sent them.
 void rumble_translate(uint8_t itf, const uint8_t *data)
 {
+  if(itf >= 4) return;
 
-  joybus_itf_enable_rumble(itf, shouldControllerRumble(data));
+  sw_rumble_s *s = &_switch_rumble[itf];
 
+  const uint32_t word = (uint32_t) data[0] | ((uint32_t) data[1] << 8) |
+                        ((uint32_t) data[2] << 16) | ((uint32_t) data[3] << 24);
+
+  // A repeat of the last word is not applied a second time
+  if((word & 0x3FFFFFFF) != s->last_data)
+  {
+    s->last_data = word & 0x3FFFFFFF;
+    s->on = _switch_rumble_decode(s, word);
+  }
+
+  joybus_itf_enable_rumble(itf, s->on);
 }
 
 // Sends mac address with 0x81 command (unknown?)
@@ -152,8 +411,13 @@ void info_set_init(uint8_t itf)
   _switch_command_buffer[itf][0] = 0x02;
 }
 
-void info_handler(uint8_t itf, uint8_t info_code)
+// Returns true if a reply was sent
+bool info_handler(uint8_t itf, uint8_t info_code)
 {
+  // 0x04 (use USB only) gets no reply from a real controller, and NS-LIB-HID
+  // sends none either. Input reports just carry on.
+  if(info_code == 0x04) return false;
+
   clear_report(itf);
   set_report_id(itf, 0x81);
 
@@ -171,6 +435,7 @@ void info_handler(uint8_t itf, uint8_t info_code)
   }
 
   tud_hid_n_report(itf, _switch_command_report_id[itf], _switch_command_buffer[itf], SWPRO_HID_REPORT_LEN);
+  return true;
 }
 
 void pairing_set(uint8_t itf, uint8_t phase)
@@ -201,7 +466,7 @@ void pairing_set(uint8_t itf, uint8_t phase)
 }
 
 // Handles a command, always 0x21 as a response ID
-void command_handler(uint8_t itf, uint8_t command, const uint8_t *data, uint16_t len)
+void command_handler(uint8_t itf, uint8_t command, const uint8_t *data, uint16_t len, const sw_input_s *input_data)
 {
   // Clear report
   clear_report(itf);
@@ -214,6 +479,10 @@ void command_handler(uint8_t itf, uint8_t command, const uint8_t *data, uint16_t
 
   // Set connection/power info
   set_battconn(itf);
+
+  // A command reply carries the buttons and sticks too, and the host reads
+  // them. Left as zeros they are a stick pushed fully down and left.
+  set_inputdata(itf, input_data);
 
   // Set subcmd
   set_command(itf, command);
@@ -263,19 +532,8 @@ void command_handler(uint8_t itf, uint8_t command, const uint8_t *data, uint16_t
     case SW_CMD_SET_SPI:
       printf("Write SPI. Address: %X, %X | Len: %d\n", data[12], data[11], data[15]);
       set_ack(itf, 0x80);
-
-      // Write IMU calibration data
-      if ((data[12] == 0x80) && (data[11] == 0x26))
-      {
-        for(uint16_t i = 0; i < 26; i++)
-        {
-          //global_loaded_settings.imu_calibration[i] = data[16+i];
-          printf("0x%x, ", data[16+i]);
-          printf("\n");
-        }
-        settings_save(false);
-      }
-
+      // Nothing is kept from a write, so there is nothing to save. (This used
+      // to rewrite the settings in flash when the host wrote IMU calibration.)
       break;
 
     case SW_CMD_GET_TRIGGERET:
@@ -338,28 +596,24 @@ void command_handler(uint8_t itf, uint8_t command, const uint8_t *data, uint16_t
 }
 
 // Handles an OUT report and responds accordingly.
-void report_handler(uint8_t itf, uint8_t report_id, uint8_t *data, uint16_t len)
+// Returns true if a reply was sent.
+bool report_handler(uint8_t itf, uint8_t report_id, const uint8_t *data, uint16_t len, const sw_input_s *input_data)
 {
 
   switch(report_id)
   {
-    // We have command data and possibly rumble
+    // We have command data. Any rumble in the report was already taken in
+    // when it arrived (see tud_hid_set_report_cb).
     case SW_OUT_ID_RUMBLE_CMD:
-      rumble_translate(itf, &data[2]);
-      command_handler(itf, data[10], data, len);
-      break;
-
-    case SW_OUT_ID_RUMBLE:
-      rumble_translate(itf, &data[2]);
-      break;
+      command_handler(itf, data[10], data, len, input_data);
+      return true;
 
     case SW_OUT_ID_INFO:
-      info_handler(itf, data[1]);
-      break;
+      return info_handler(itf, data[1]);
 
     default:
       printf("Unknown report: %X\n", report_id);
-      break;
+      return false;
   }
 }
 
@@ -376,52 +630,73 @@ uint8_t _unknown_thing()
 // PUBLIC FUNCTIONS
 void switch_commands_process(uint8_t itf, sw_input_s *input_data)
 {
-  if (_switch_in_command_got[itf])
+  if(itf >= 4) return;
+
+  uint8_t head = _switch_fifo_head[itf];
+  const uint8_t tail = _switch_fifo_tail[itf];
+
+  // Back after a gap (the controller was unplugged): the host gave up on the
+  // older commands long ago, so only the newest is kept
+  const uint32_t now = adapter_ll_get_timestamp_us();
+  if(((uint32_t) (now - _switch_last_process_us[itf]) > SW_CMD_IDLE_US) && (head != tail))
   {
-    report_handler(itf, _switch_in_report_id[itf], _switch_in_command_buffer[itf], _switch_in_command_len[itf]);
-    _switch_in_command_got[itf] = false;
+    head = (uint8_t) (tail - 1);
+    _switch_fifo_head[itf] = head;
   }
-  else
+  _switch_last_process_us[itf] = now;
+
+  // Answer one waiting command per report slot
+  if(head != tail)
   {
-    if (_switch_reporting_mode[itf] == 0x30)
-    {
-      clear_report(itf);
-      set_report_id(itf, 0x30);
-      set_timer(itf);
-      set_battconn(itf);
+    const sw_pending_s *pending = &_switch_fifo[itf][head & (SW_CMD_FIFO_DEPTH - 1)];
+    const bool replied = report_handler(itf, pending->report_id, pending->data, pending->len, input_data);
+    _switch_fifo_head[itf] = (uint8_t) (head + 1);
 
-      // END DEBUG
-      //imu_switch_buffer_out(&_switch_command_buffer[12]);
+    if(replied) return;
+  }
 
-      // Set input data
-      _switch_command_buffer[itf][2] = input_data->right_buttons;
-      _switch_command_buffer[itf][3] = input_data->shared_buttons;
-      _switch_command_buffer[itf][4] = input_data->left_buttons;
+  // Otherwise send the normal input report
+  if(_switch_reporting_mode[itf] == 0x30)
+  {
+    clear_report(itf);
+    set_report_id(itf, 0x30);
+    set_timer(itf);
+    set_battconn(itf);
 
-      // Set sticks directly from hoja_analog_data
-      // Saves cycles :)
-      _switch_command_buffer[itf][5]   = (input_data->ls_x & 0xFF);
-      _switch_command_buffer[itf][6]   = (input_data->ls_x & 0xF00) >> 8;
+    // END DEBUG
+    //imu_switch_buffer_out(&_switch_command_buffer[12]);
 
-      _switch_command_buffer[itf][7]   = (input_data->ls_y & 0xFF0) >> 4;
-      _switch_command_buffer[itf][8]   = (input_data->rs_x & 0xFF);
-      _switch_command_buffer[itf][9]   = (input_data->rs_x & 0xF00) >> 8;
-      _switch_command_buffer[itf][10]  = (input_data->rs_y & 0xFF0) >> 4;
-      _switch_command_buffer[itf][11]  = _unknown_thing();
+    // Set input data
+    set_inputdata(itf, input_data);
+    _switch_command_buffer[itf][11]  = _unknown_thing();
 
-      //printf("V: %d, %d\n", _switch_command_buffer[46], _switch_command_buffer[47]);
+    //printf("V: %d, %d\n", _switch_command_buffer[46], _switch_command_buffer[47]);
 
-      tud_hid_n_report(itf, _switch_command_report_id[itf], _switch_command_buffer[itf], SWPRO_HID_REPORT_LEN);
-    }
+    tud_hid_n_report(itf, _switch_command_report_id[itf], _switch_command_buffer[itf], SWPRO_HID_REPORT_LEN);
   }
 }
 
 void switch_commands_future_handle(uint8_t itf, uint8_t report_id, const uint8_t *data, uint16_t len)
 {
-  _switch_in_command_got[itf] = true;
-  _switch_in_report_id[itf] = report_id;
-  _switch_in_command_len[itf] = len;
-  memcpy(_switch_in_command_buffer[itf], &data[0], len);
+  if(itf >= 4) return;
+
+  const uint8_t head = _switch_fifo_head[itf];
+  const uint8_t tail = _switch_fifo_tail[itf];
+
+  // Full: this command is dropped and the host will ask again
+  if((uint8_t) (tail - head) >= SW_CMD_FIFO_DEPTH) return;
+
+  sw_pending_s *slot = &_switch_fifo[itf][tail & (SW_CMD_FIFO_DEPTH - 1)];
+
+  if(len > SW_REPORT_SIZE) len = SW_REPORT_SIZE;
+
+  slot->report_id = report_id;
+  slot->len = len;
+  memcpy(slot->data, data, len);
+  memset(&slot->data[len], 0, SW_REPORT_SIZE - len);
+
+  // Publish the entry only once it is complete
+  _switch_fifo_tail[itf] = (uint8_t) (tail + 1);
 }
 
 void switch_commands_bulkset(uint8_t itf, uint8_t start_idx, uint8_t* data, uint8_t len)
