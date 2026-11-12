@@ -30,7 +30,10 @@ uint8_t const desc_bos[] =
   TUD_BOS_DESCRIPTOR(BOS_TOTAL_LEN, 2),
 
   // Vendor Code, iLandingPage
-  TUD_BOS_WEBUSB_DESCRIPTOR(VENDOR_REQUEST_WEBUSB, 1),
+  // The landing page is 0 (none) so that browsers do not pop up a "go to this
+  // page" notification when the adapter is plugged in. WebUSB itself still
+  // works for a page that asks for the device.
+  TUD_BOS_WEBUSB_DESCRIPTOR(VENDOR_REQUEST_WEBUSB, 0),
 
   // Microsoft OS 2.0 descriptor
   TUD_BOS_MS_OS_20_DESCRIPTOR(MS_OS_20_DESC_LEN, VENDOR_REQUEST_MICROSOFT)
