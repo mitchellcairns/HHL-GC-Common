@@ -14,9 +14,13 @@ typedef enum
     INPUT_MODE_SWPRO,
     INPUT_MODE_XINPUT,
     INPUT_MODE_GCADAPTER,
-    INPUT_MODE_SLIPPI,
     INPUT_MODE_MAX,
 } input_mode_t;
+
+// Slippi used to be a mode of its own with this value, and saved settings can
+// still hold it. It is read as GameCube mode, which now picks the report rate
+// for a console or a computer by itself.
+#define INPUT_MODE_LEGACY_SLIPPI 3
 
 typedef struct
 {

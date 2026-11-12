@@ -8,7 +8,55 @@
 
 #include "adapter_includes.h"
 #include "tusb.h"
+#include "device/dcd.h"
 #include "adapter.h"
+
+/********* Console or computer ***************/
+
+// The first request a host makes for the device descriptor tells a console
+// from a computer: Windows, Linux and macOS ask for 64 bytes, a Switch asks
+// for 8. This is the same rule the HOJA firmware uses. GameCube mode uses it
+// to pick the report rate (see adapter.c).
+//
+// TinyUSB does not pass the request to tud_descriptor_device_cb, so every
+// event from the USB hardware driver goes through this wrapper first. It needs
+// the linker option --wrap=dcd_event_handler in each project's build. It runs
+// inside the USB interrupt, so it only records what it saw.
+static volatile bool _host_seen = false;
+static volatile bool _host_is_computer = false;
+
+// On the RP2040, TinyUSB keeps its interrupt path in RAM for speed, so the
+// wrapper is kept there with it.
+#if (ADAPTER_MCU_TYPE == MCU_TYPE_RP2040)
+#define USB_EVENT_FUNC(name) __not_in_flash_func(name)
+#else
+#define USB_EVENT_FUNC(name) name
+#endif
+
+void __real_dcd_event_handler(dcd_event_t const *event, bool in_isr);
+
+void USB_EVENT_FUNC(__wrap_dcd_event_handler)(dcd_event_t const *event, bool in_isr)
+{
+  if (!_host_seen && (event->event_id == DCD_EVENT_SETUP_RECEIVED))
+  {
+    tusb_control_request_t const *request = &event->setup_received;
+
+    if ((request->bmRequestType == 0x80) &&
+        (request->bRequest == TUSB_REQ_GET_DESCRIPTOR) &&
+        (tu_u16_high(request->wValue) == TUSB_DESC_DEVICE))
+    {
+      _host_is_computer = (request->wLength > 8);
+      _host_seen = true;
+    }
+  }
+
+  __real_dcd_event_handler(event, in_isr);
+}
+
+bool adapter_usb_host_is_computer()
+{
+  return _host_is_computer;
+}
 
 /********* TinyUSB HID callbacks ***************/
 
@@ -31,7 +79,6 @@ uint8_t const *tud_descriptor_device_cb(void)
       return (uint8_t const *)&swpro_device_descriptor;
       break;
 
-    case INPUT_MODE_SLIPPI:
     case INPUT_MODE_GCADAPTER:
       return (uint8_t const *)&ginput_device_descriptor;
       break;
@@ -56,7 +103,6 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
     return (uint8_t const *)&swpro_configuration_descriptor;
     break;
 
-  case INPUT_MODE_SLIPPI:
   case INPUT_MODE_GCADAPTER:
     return (uint8_t const *)&ginput_configuration_descriptor;
     break;
@@ -87,7 +133,6 @@ void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_
   {
 
   case INPUT_MODE_GCADAPTER:
-  case INPUT_MODE_SLIPPI:
     if (report[0] == 0x21)
     {
       //adapter_usb_set_clear(0);
@@ -130,7 +175,6 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     break;
 
   case INPUT_MODE_GCADAPTER:
-  case INPUT_MODE_SLIPPI:
     if (!report_id && !report_type)
     {
       if ((buffer[0] == 0x11))
@@ -197,7 +241,6 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
       return swpro_hid_report_descriptor;
       break;
 
-    case INPUT_MODE_SLIPPI:
     case INPUT_MODE_GCADAPTER:
       return gc_hid_report_descriptor;
       break;

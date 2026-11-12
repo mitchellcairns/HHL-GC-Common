@@ -22,6 +22,10 @@ input_mode_t adapter_get_current_mode();
 
 bool adapter_usb_start(input_mode_t mode);
 
+// True once the USB host has shown itself to be a computer rather than a console.
+// Defined in adapter_tusb.c.
+bool adapter_usb_host_is_computer();
+
 void adapter_main_init();
 void adapter_main_loop();
 

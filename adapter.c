@@ -32,22 +32,70 @@ void adapter_set_interval(uint32_t rate)
     }
 }
 
-void adapter_mode_cycle(bool forwards)
+// The mode one step forwards or backwards from the given one
+static input_mode_t _adapter_next_mode(input_mode_t mode, bool forwards)
 {
     if (forwards)
     {
-        if (_adapter_input_mode + 1 >= INPUT_MODE_MAX)
-            _adapter_input_mode = 0;
-        else
-            _adapter_input_mode += 1;
+        return (mode + 1 >= INPUT_MODE_MAX) ? 0 : (mode + 1);
     }
-    else
+
+    return (!mode) ? (INPUT_MODE_MAX - 1) : (mode - 1);
+}
+
+// Turns a stored mode value into a mode this firmware has
+static input_mode_t _adapter_valid_mode(uint32_t mode)
+{
+    if (mode == INPUT_MODE_LEGACY_SLIPPI) return INPUT_MODE_GCADAPTER;
+    if (mode >= INPUT_MODE_MAX) return INPUT_MODE_SWPRO;
+    return (input_mode_t) mode;
+}
+
+// The LED color that stands for a mode
+static uint32_t _adapter_mode_color(input_mode_t mode)
+{
+    switch (mode)
     {
-        if (!_adapter_input_mode)
-            _adapter_input_mode = (INPUT_MODE_MAX - 1);
-        else
-            _adapter_input_mode -= 1;
+        default:
+        case INPUT_MODE_SWPRO:
+            return COLOR_YELLOW.color;
+
+        case INPUT_MODE_XINPUT:
+            return COLOR_GREEN.color;
+
+        case INPUT_MODE_GCADAPTER:
+            return COLOR_PURPLE.color;
     }
+}
+
+// The color for the mode that is running now. GameCube mode is purple on a
+// console and cyan once the host has turned out to be a computer.
+static uint32_t _adapter_current_color()
+{
+    if ((_adapter_input_mode == INPUT_MODE_GCADAPTER) && adapter_usb_host_is_computer())
+    {
+        return COLOR_CYAN.color;
+    }
+
+    return _adapter_mode_color(_adapter_input_mode);
+}
+
+// Shows a color on every LED, except that a port with a controller stays white
+static void _adapter_show_color(uint32_t color)
+{
+    for (uint8_t i = 0; i < ADAPTER_RGB_COUNT; i++)
+    {
+        bool controller = (i < ADAPTER_PORT_COUNT) && (_adapter_joybus_inputs != NULL) &&
+                          (_adapter_joybus_inputs[i].port_itf > -1);
+
+        rgb_set_single(controller ? COLOR_WHITE.color : color, i);
+    }
+    rgb_set_dirty();
+}
+
+void adapter_mode_cycle(bool forwards)
+{
+    _adapter_input_mode = _adapter_next_mode(_adapter_input_mode, forwards);
 
     adapter_reboot_memory_u _mem = {
         .adapter_mode = _adapter_input_mode,
@@ -56,59 +104,114 @@ void adapter_mode_cycle(bool forwards)
     adapter_ll_reboot_with_memory(&_mem);
 }
 
+// The mode buttons are checked every 16 ms. One button has to stay held for
+// this many checks (about 1 second) before it counts, so that bumping a
+// button can't change the mode.
+#define MODE_HOLD_TICKS 63
+// A button counts as let go once it reads released this many checks in a row
+#define MODE_RELEASE_TICKS 2
+
 void adapter_mode_cycle_task(uint32_t timestamp)
 {
     static interval_s _i_state = {.last_time = 0, .this_time = 0};
-    static bool fwd_press = false;
-    static bool back_press = false;
-    static bool both_press = false;
 
     if(interval_run(timestamp, 16000, &_i_state))
     {
         #if(ADAPTER_BUTTON_2 > -1)
+            static uint8_t hold_ticks = 0;      // Checks in a row with one button held
+            static uint8_t release_ticks = 0;   // Checks in a row with nothing held
+            static bool hold_forwards = false;  // Which button is being held
+            static bool armed = false;          // Held long enough: change when let go
+            static bool both_press = false;
+
             bool b1_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_1);
             bool b2_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_2);
 
             // Lockout loop. If any interface is greater than -1, do nothing.
             for(uint8_t i = 0; i < ADAPTER_PORT_COUNT; i++)
             {
-                if(_adapter_joybus_inputs[i].port_itf>-1) return;
+                if(_adapter_joybus_inputs[i].port_itf>-1)
+                {
+                    // A controller was plugged in mid-hold: drop the hold
+                    if(armed) _adapter_show_color(_adapter_current_color());
+                    armed = false;
+                    hold_ticks = 0;
+                    release_ticks = 0;
+                    both_press = false;
+                    return;
+                }
             }
 
-            if(b1_read && !back_press && !both_press)
+            if(b1_read && b2_read)
             {
-                back_press = true;
-            }
-            else if(!b1_read && back_press)
-            {
-                back_press = false;
-                adapter_mode_cycle(false);
-            }
-
-            if(b2_read && !fwd_press && !both_press)
-            {
-                fwd_press = true;
-            }
-            else if (!b2_read && fwd_press)
-            {
-                fwd_press = false;
-                adapter_mode_cycle(true);
-            }
-
-            if(b1_read && b2_read && !both_press)
-            {
-                fwd_press = false;
-                back_press = false;
+                // Both buttons: save the default mode once they are let go.
+                // This also drops a single-button hold.
+                if(armed) _adapter_show_color(_adapter_current_color());
+                armed = false;
+                hold_ticks = 0;
+                release_ticks = 0;
                 both_press = true;
             }
-            else if (!b1_read && !b2_read && both_press)
+            else if(both_press)
             {
-                // Save current mode as default
-                settings_set_mode(adapter_get_current_mode());
-                settings_save();
-                both_press = false;
+                if(!b1_read && !b2_read)
+                {
+                    // Save current mode as default
+                    settings_set_mode(adapter_get_current_mode());
+                    settings_save();
+                    both_press = false;
+                }
+            }
+            else if(b1_read || b2_read)
+            {
+                // One button held. Button 2 steps forwards, button 1 backwards.
+                bool forwards = b2_read;
+
+                if(hold_ticks && (forwards != hold_forwards))
+                {
+                    // Moved to the other button: start counting again
+                    if(armed) _adapter_show_color(_adapter_current_color());
+                    armed = false;
+                    hold_ticks = 0;
+                }
+
+                hold_forwards = forwards;
+                release_ticks = 0;
+
+                if(!armed)
+                {
+                    hold_ticks++;
+
+                    if(hold_ticks >= MODE_HOLD_TICKS)
+                    {
+                        // Held long enough. Show the color of the mode this
+                        // leads to, so the user can see it is time to let go.
+                        armed = true;
+                        _adapter_show_color(_adapter_mode_color(_adapter_next_mode(_adapter_input_mode, forwards)));
+                    }
+                }
+            }
+            else if(hold_ticks)
+            {
+                // Nothing is held any more
+                release_ticks++;
+
+                if(release_ticks >= MODE_RELEASE_TICKS)
+                {
+                    bool change = armed;
+
+                    armed = false;
+                    hold_ticks = 0;
+                    release_ticks = 0;
+
+                    // Changing mode restarts the adapter, and a button held
+                    // during a restart starts update mode instead. So the
+                    // change only happens here, after the button is let go.
+                    if(change) adapter_mode_cycle(hold_forwards);
+                }
             }
         #else
+            static bool fwd_press = false;
             bool b1_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_1);
             static bool _timer_reset = false;
             static bool _saved = false;
@@ -170,14 +273,9 @@ bool adapter_usb_start(input_mode_t mode)
         _usb_hid_cb = gcinput_hid_report;
         _usb_idle_cb = gcinput_hid_idle;
         _usb_ready_cb = gcinput_usb_ready;
+        // Nintendo's rate, which a console expects. A computer gets 1 ms
+        // once it has been recognised (see _adapter_host_task).
         adapter_set_interval(USBRATE_8);
-        break;
-
-    case INPUT_MODE_SLIPPI:
-        _usb_hid_cb = gcinput_hid_report;
-        _usb_idle_cb = gcinput_hid_idle;
-        _usb_ready_cb = gcinput_usb_ready;
-        adapter_set_interval(USBRATE_1);
         break;
 
     case INPUT_MODE_SWPRO:
@@ -358,32 +456,14 @@ void adapter_main_init()
 
         if (_reboot_mem.reboot_reason == ADAPTER_REBOOT_REASON_MODECHANGE)
         {
-            mode = _reboot_mem.adapter_mode;
+            mode = _adapter_valid_mode(_reboot_mem.adapter_mode);
         }
         else
         {
-            mode = global_loaded_settings.input_mode;
+            mode = _adapter_valid_mode(global_loaded_settings.input_mode);
         }
 
-        switch (mode)
-        {
-            default:
-            case INPUT_MODE_SWPRO:
-                rgb_set_all(COLOR_YELLOW.color);
-                break;
-
-            case INPUT_MODE_SLIPPI:
-                rgb_set_all(COLOR_CYAN.color);
-                break;
-
-            case INPUT_MODE_XINPUT:
-                rgb_set_all(COLOR_GREEN.color);
-                break;
-
-            case INPUT_MODE_GCADAPTER:
-                rgb_set_all(COLOR_PURPLE.color);
-                break;
-        }
+        rgb_set_all(_adapter_mode_color(mode));
     }
     else 
     {
@@ -405,6 +485,23 @@ void adapter_main_init()
     }
 }
 
+// GameCube mode is one mode for consoles and computers. It starts at Nintendo's
+// 8 ms report rate, which a console expects. When the host turns out to be a
+// computer it moves to 1 ms, the rate Slippi and Dolphin want, and the LEDs
+// turn cyan to show it. The host is recognised from its first request, long
+// before it starts reading reports.
+static void _adapter_host_task()
+{
+    static bool done = false;
+
+    if (done || (_adapter_input_mode != INPUT_MODE_GCADAPTER)) return;
+    if (!adapter_usb_host_is_computer()) return;
+
+    done = true;
+    adapter_set_interval(USBRATE_1);
+    _adapter_show_color(COLOR_CYAN.color);
+}
+
 void adapter_main_loop()
 {
     for(;;)
@@ -415,6 +512,7 @@ void adapter_main_loop()
 
         rgb_task(_t);
         adapter_comms_task(_t);
+        _adapter_host_task();
         adapter_mode_cycle_task(_t);
     }
 }
