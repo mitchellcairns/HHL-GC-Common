@@ -147,7 +147,10 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     break;
 
   case INPUT_MODE_SWPRO:
-    if (!report_id && !report_type)
+    // Switch mode uses TinyUSB's own HID driver, which changed how it labels
+    // data from the OUT endpoint: HID_REPORT_TYPE_INVALID up to 0.16,
+    // HID_REPORT_TYPE_OUTPUT from 0.17. Accept both.
+    if (!report_id && ((report_type == HID_REPORT_TYPE_INVALID) || (report_type == HID_REPORT_TYPE_OUTPUT)))
     {
       if (buffer[0] == SW_OUT_ID_RUMBLE)
       {
@@ -291,8 +294,17 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 }
 
 // Vendor Device Class CB for receiving data
+// TinyUSB 0.17 added the received data to this callback's arguments. The data
+// is still queued as before, so it is read the same way on every version.
+#if (TUSB_VERSION_MAJOR > 0) || (TUSB_VERSION_MINOR >= 17)
+void tud_vendor_rx_cb(uint8_t itf, uint8_t const *rx_data, uint16_t rx_size)
+{
+  (void)rx_data;
+  (void)rx_size;
+#else
 void tud_vendor_rx_cb(uint8_t itf)
 {
+#endif
   printf("WebUSB Data Received.\n");
   uint8_t buffer[64] = {0};
   uint32_t size = 0;
