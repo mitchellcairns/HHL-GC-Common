@@ -111,18 +111,51 @@ void adapter_mode_cycle(bool forwards)
 // A button counts as let go once it reads released this many checks in a row
 #define MODE_RELEASE_TICKS 2
 
+// When the default mode is saved, the LEDs blink off twice to confirm it.
+// Each off and each on lasts this many checks (about 150 ms).
+#define SAVE_BLINK_TICKS 9
+
+static uint8_t _save_blink_remaining = 0;
+
+// Starts the blink that confirms a save
+static void _adapter_save_blink_start()
+{
+    _save_blink_remaining = SAVE_BLINK_TICKS * 4; // off, on, off, on
+}
+
+// One check's worth of the blink
+static void _adapter_save_blink_task()
+{
+    if(!_save_blink_remaining) return;
+
+    if((_save_blink_remaining % SAVE_BLINK_TICKS) == 0)
+    {
+        const bool off = ((_save_blink_remaining / SAVE_BLINK_TICKS) % 2) == 0;
+        rgb_set_instant(off ? 0x00 : _adapter_current_color());
+    }
+
+    _save_blink_remaining--;
+
+    // Finished: put white back on any port that has a controller
+    if(!_save_blink_remaining) _adapter_show_color(_adapter_current_color());
+}
+
 void adapter_mode_cycle_task(uint32_t timestamp)
 {
     static interval_s _i_state = {.last_time = 0, .this_time = 0};
 
     if(interval_run(timestamp, 16000, &_i_state))
     {
+        _adapter_save_blink_task();
+
         #if(ADAPTER_BUTTON_2 > -1)
             static uint8_t hold_ticks = 0;      // Checks in a row with one button held
             static uint8_t release_ticks = 0;   // Checks in a row with nothing held
             static bool hold_forwards = false;  // Which button is being held
             static bool armed = false;          // Held long enough: change when let go
-            static bool both_press = false;
+            static bool both_press = false;     // Both were pressed; wait for both to be let go
+            static uint8_t both_ticks = 0;      // Checks with both buttons held
+            static bool both_saved = false;     // This hold of both has already saved
 
             bool b1_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_1);
             bool b2_read = !adapter_ll_gpio_read(ADAPTER_BUTTON_2);
@@ -138,28 +171,48 @@ void adapter_mode_cycle_task(uint32_t timestamp)
                     hold_ticks = 0;
                     release_ticks = 0;
                     both_press = false;
+                    both_ticks = 0;
+                    both_saved = false;
                     return;
                 }
             }
 
             if(b1_read && b2_read)
             {
-                // Both buttons: save the default mode once they are let go.
-                // This also drops a single-button hold.
+                // Both buttons: hold them for about a second to save the
+                // current mode as the default. This also drops a
+                // single-button hold.
                 if(armed) _adapter_show_color(_adapter_current_color());
                 armed = false;
                 hold_ticks = 0;
                 release_ticks = 0;
                 both_press = true;
+
+                if(!both_saved)
+                {
+                    both_ticks++;
+
+                    if(both_ticks >= MODE_HOLD_TICKS)
+                    {
+                        // Save current mode as default. Saving does not
+                        // restart the adapter, so it happens now, while the
+                        // buttons are still down, and the LEDs blink to show
+                        // it is done.
+                        settings_set_mode(adapter_get_current_mode());
+                        settings_save();
+                        both_saved = true;
+                        _adapter_save_blink_start();
+                    }
+                }
             }
             else if(both_press)
             {
+                // Both were held. Nothing else happens until both are let go.
                 if(!b1_read && !b2_read)
                 {
-                    // Save current mode as default
-                    settings_set_mode(adapter_get_current_mode());
-                    settings_save();
                     both_press = false;
+                    both_ticks = 0;
+                    both_saved = false;
                 }
             }
             else if(b1_read || b2_read)
@@ -236,6 +289,7 @@ void adapter_mode_cycle_task(uint32_t timestamp)
                     settings_set_mode(adapter_get_current_mode());
                     settings_save();
                     _saved = true;
+                    _adapter_save_blink_start();
                 }
                 _timer_reset = false;
             }
