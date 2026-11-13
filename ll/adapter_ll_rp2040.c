@@ -15,7 +15,9 @@ uint32_t adapter_ll_usb_get_sof_elapsed()
     
     if (sof_value!=frame_storage)
     {
-        uint32_t diff = (sof_value > frame_storage) ? (sof_value-frame_storage) : (0x7FF-frame_storage);
+        // The frame number is 11 bits and goes from 2047 back to 0. (The old
+        // sum came to 0 at that step, so one frame in every 2048 was missed.)
+        uint32_t diff = (sof_value - frame_storage) & 0x7FF;
         frame_storage = sof_value;
         return diff;
     }

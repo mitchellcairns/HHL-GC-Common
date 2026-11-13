@@ -344,6 +344,63 @@ void adapter_port_status_led(uint32_t timestamp, joybus_input_s *input)
     }
 }
 
+// Report pacing for Switch mode, the same as HOJA's.
+//
+// Reports go out on a fixed pattern of USB frames: 8, 8, then 9 frames apart.
+// That is three reports every 25 ms, exactly two for each frame of a 60 fps
+// game, and it follows the console's own frame clock instead of a timer on
+// this side. The controllers are read on the frame that sends, so a report
+// carries input read just before it.
+static void _adapter_comms_switch(uint32_t sof_elapsed)
+{
+    static uint8_t frame_counter = 0;   // USB frames since a report last came due
+    static uint8_t sequence_step = 0;   // Place in the 8, 8, 9 pattern
+    static bool    send_due = false;    // A report is due and waiting for the endpoints
+    static bool    init = false;
+
+    if(!init)
+    {
+        joybus_itf_poll(&_adapter_joybus_inputs);
+        init = true;
+        return;
+    }
+
+    // Normally one frame has gone by since the last pass. Catch up if the loop
+    // was held up, but don't spin on a jump in the frame number (a bus reset,
+    // or the host waking up).
+    if(sof_elapsed > 16) sof_elapsed = 16;
+
+    for(uint32_t i = 0; i < sof_elapsed; i++)
+    {
+        const uint8_t threshold = (sequence_step == 2) ? 8 : 7;
+
+        frame_counter++;
+
+        if(frame_counter > threshold)
+        {
+            frame_counter = 0;
+            sequence_step = (sequence_step + 1) % 3;
+            send_due = true;
+        }
+    }
+
+    // The controllers are still polled on every frame, which keeps plugging in,
+    // unplugging and rumble as quick as they were. On a frame that sends, this
+    // is the read the report uses.
+    if(sof_elapsed)
+    {
+        joybus_itf_poll(&_adapter_joybus_inputs);
+    }
+
+    // The pattern above runs on regardless. If the host has not collected the
+    // last report yet, this one goes as soon as it has.
+    if(send_due && adapter_usb_ready())
+    {
+        send_due = false;
+        adapter_usb_report(_adapter_joybus_inputs);
+    }
+}
+
 bool _adapter_ready = false;
 void adapter_comms_task(uint32_t timestamp)
 {
@@ -357,13 +414,26 @@ void adapter_comms_task(uint32_t timestamp)
     //}
 
     static interval_s adapter_interval = {0};
-    
+
     static uint32_t _total_frames_passed = 0;
     static bool     _timer_state_met    = false;
     static bool     _frame_state_met    = false;
     static bool     sof_caught = false;
 
     uint32_t sof_elapsed = adapter_ll_usb_get_sof_elapsed();
+
+    if(_adapter_input_mode == INPUT_MODE_SWPRO)
+    {
+        _adapter_comms_switch(sof_elapsed);
+
+        #if(ADAPTER_MCU_TYPE==MCU_TYPE_RP2040)
+        tud_task();
+        #endif
+
+        adapter_usb_idle();
+        adapter_port_status_led(timestamp, _adapter_joybus_inputs);
+        return;
+    }
 
     sof_caught |= (sof_elapsed>0) ? true : false;
 
