@@ -217,17 +217,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
   case INPUT_MODE_XINPUT:
     if (!report_id && !report_type)
     {
-      if ((buffer[0] == 0x00) && (buffer[1] == 0x08))
-      {
-        if ((buffer[3] > 0) || (buffer[4] > 0))
-        {
-          joybus_itf_enable_rumble(instance, true);
-        }
-        else
-        {
-          joybus_itf_enable_rumble(instance, false);
-        }
-      }
+      xinput_host_packet(instance, buffer, bufsize);
     }
     break;
   }

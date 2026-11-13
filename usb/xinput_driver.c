@@ -24,14 +24,67 @@ const tusb_desc_device_t xid_device_descriptor =
             CFG_TUD_ENDPOINT0_SIZE,
 
         .idVendor = 0x045E,
-        .idProduct = 0x028E,
+#if XINPUT_RECEIVER
+        .idProduct = 0x0719, // Xbox 360 Wireless Receiver for Windows
+        .bcdDevice = 0x0100,
+#else
+        .idProduct = 0x028E, // Xbox 360 Controller
         .bcdDevice = 0x0572,
+#endif
 
         .iManufacturer = 0x01,
         .iProduct = 0x02,
         .iSerialNumber = 0x03,
 
         .bNumConfigurations = 0x01};
+
+#define XINPUT_PROTOCOL_HEADSET 0x82
+
+#if XINPUT_RECEIVER
+
+// The configuration of the Xbox 360 wireless receiver: for each of its four
+// controllers, a controller interface and a headset interface. Nothing is ever
+// sent on the headset interfaces. They are there because hosts expect the
+// controllers on interfaces 0, 2, 4 and 6.
+//
+// The 0x22 descriptors are the receiver's own, with the endpoint addresses
+// filled in.
+#define XID_RX_PAD(itf, ep) \
+    0x09, 0x04, (itf), 0x00, 0x02, 0xFF, 0x5D, 0x81, 0x00, \
+    0x14, 0x22, 0x00, 0x01, 0x13, (0x80 | (ep)), 0x1D, 0x00, 0x17, 0x01, 0x02, 0x08, \
+                0x13, (ep), 0x0C, 0x00, 0x0C, 0x01, 0x02, 0x08, \
+    0x07, 0x05, (0x80 | (ep)), 0x03, 0x20, 0x00, 0x01, /* IN, interrupt, 32 bytes, every 1 ms */ \
+    0x07, 0x05, (ep),          0x03, 0x20, 0x00, 0x08  /* OUT, interrupt, 32 bytes, every 8 ms */
+
+#define XID_RX_HEADSET(itf, ep) \
+    0x09, 0x04, (itf), 0x00, 0x02, 0xFF, 0x5D, XINPUT_PROTOCOL_HEADSET, 0x00, \
+    0x0C, 0x22, 0x00, 0x01, 0x01, 0x00, (0x80 | (ep)), 0x00, 0x40, 0x01, (ep), 0x20, \
+    0x07, 0x05, (0x80 | (ep)), 0x03, 0x20, 0x00, 0x02, \
+    0x07, 0x05, (ep),          0x03, 0x20, 0x00, 0x04
+
+#define XINPUT_RX_PAD_LEN 43
+#define XINPUT_RX_HEADSET_LEN 35
+#define XINPUT_CONFIG_DESC_SIZE (9 + 4 * (XINPUT_RX_PAD_LEN + XINPUT_RX_HEADSET_LEN))
+
+const uint8_t xid_configuration_descriptor[] = {
+    0x09,       // bLength
+    0x02,       // bDescriptorType (Configuration)
+    U16_TO_U8S_LE(XINPUT_CONFIG_DESC_SIZE), // wTotalLength
+    0x08,       // bNumInterfaces
+    0x01,       // bConfigurationValue
+    0x00,       // iConfiguration (String Index)
+    0xA0,       // bmAttributes (remote wakeup)
+    0xFA,       // bMaxPower 500mA
+
+    XID_RX_PAD(0, 1), XID_RX_HEADSET(1, 2),
+    XID_RX_PAD(2, 3), XID_RX_HEADSET(3, 4),
+    XID_RX_PAD(4, 5), XID_RX_HEADSET(5, 6),
+    XID_RX_PAD(6, 7), XID_RX_HEADSET(7, 8),
+};
+
+TU_VERIFY_STATIC(sizeof(xid_configuration_descriptor) == XINPUT_CONFIG_DESC_SIZE, "XInput configuration descriptor length");
+
+#else
 
 #define XINPUT_EP_SIZE_LENGTH 39
 #define XINPUT_EP_SIZE_BASE 9
@@ -205,6 +258,8 @@ const uint8_t xid_configuration_descriptor[] = {
     #endif
 };
 
+#endif
+
 // string descriptor table
 const char *xid_string_descriptor[] = {
     (const char[]){0x09, 0x04}, // 0: is supported language is English (0x0409)
@@ -258,19 +313,40 @@ void xinputd_reset(uint8_t rhport)
 {
     (void) rhport;
     tu_memclr(&_xinputd_itf, sizeof(_xinputd_itf));
+
+    // The host starts from nothing again
+    xinput_usb_reset();
 }
 
 uint16_t xinputd_open(uint8_t rhport, tusb_desc_interface_t const * desc_itf, uint16_t max_len)
 {
-    const char* TAG = "xinputd_open";
     // Verify our descriptor is the correct class
-    TU_VERIFY((adapter_get_current_mode() == INPUT_MODE_XINPUT));
+    TU_VERIFY((adapter_get_current_mode() == INPUT_MODE_XINPUT), 0);
+    TU_VERIFY((desc_itf->bInterfaceClass == 0xFF) && (desc_itf->bInterfaceSubClass == 0x5D), 0);
 
-    // len = interface + n*endpoints
-    uint16_t const drv_len = (uint16_t) (sizeof(tusb_desc_interface_t) +
-                                        desc_itf->bNumEndpoints * sizeof(tusb_desc_endpoint_t)) + 16;
+    // An interface here is its own descriptor, one vendor descriptor whose
+    // length depends on the kind of interface, then the endpoints
+    uint8_t const * p_desc = tu_desc_next(desc_itf);
+    uint16_t drv_len = sizeof(tusb_desc_interface_t);
 
+    while ((drv_len < max_len) && (tu_desc_type(p_desc) != TUSB_DESC_ENDPOINT) && (tu_desc_type(p_desc) != TUSB_DESC_INTERFACE))
+    {
+        drv_len = (uint16_t) (drv_len + tu_desc_len(p_desc));
+        p_desc = tu_desc_next(p_desc);
+    }
+
+    drv_len = (uint16_t) (drv_len + desc_itf->bNumEndpoints * sizeof(tusb_desc_endpoint_t));
     TU_ASSERT(max_len >= drv_len, 0);
+
+    if (desc_itf->bInterfaceProtocol == XINPUT_PROTOCOL_HEADSET)
+    {
+        // A wireless receiver's headset interface. There is no headset: the
+        // endpoints are opened so that they answer, and never used.
+        uint8_t ep_out = 0;
+        uint8_t ep_in = 0;
+        TU_ASSERT(usbd_open_edpt_pair(rhport, p_desc, desc_itf->bNumEndpoints, TUSB_XFER_INTERRUPT, &ep_out, &ep_in), 0);
+        return drv_len;
+    }
 
     // Find available interface
     xinputd_interface_t * p_xid = NULL;
@@ -286,11 +362,6 @@ uint16_t xinputd_open(uint8_t rhport, tusb_desc_interface_t const * desc_itf, ui
     }
     TU_ASSERT(p_xid, 0);
 
-    uint8_t const * p_desc = (uint8_t const *) desc_itf;
-    
-    // Endpoint descriptor
-    p_desc = tu_desc_next(p_desc);
-    p_desc = tu_desc_next(p_desc);
     TU_ASSERT(usbd_open_edpt_pair(rhport, p_desc, desc_itf->bNumEndpoints, TUSB_XFER_INTERRUPT, &p_xid->ep_out, &p_xid->ep_in), 0);
     p_xid->itf_num = desc_itf->bInterfaceNumber;
 

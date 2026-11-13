@@ -5,6 +5,11 @@
 
 #define XID_REPORT_LEN 20
 
+// An adapter with more than one port is an Xbox 360 wireless receiver in
+// XInput mode, the standard USB device that carries several controllers.
+// A one-port adapter is a wired Xbox 360 controller. See devices/xinput.c.
+#define XINPUT_RECEIVER (ADAPTER_PORT_COUNT > 1)
+
 typedef struct
 {
     uint8_t report_id;
@@ -51,5 +56,7 @@ typedef struct
 bool xinput_usb_ready(void);
 void xinput_hid_idle(void);
 void xinput_hid_report(joybus_input_s *joybus_data);
+void xinput_host_packet(uint8_t instance, const uint8_t *data, uint16_t len);
+void xinput_usb_reset(void);
 
 #endif
