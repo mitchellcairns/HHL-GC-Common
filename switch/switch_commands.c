@@ -104,12 +104,11 @@ void set_inputdata(uint8_t itf, const sw_input_s *input_data)
 
 void set_devinfo(uint8_t itf)
 {
-  /* New firmware causes issue with gyro needs more research
-  _switch_command_buffer[14] = 0x04; // NS Firmware primary   (4.x)
-  _switch_command_buffer[15] = 0x33; // NS Firmware secondary (x.21) */
-
-  _switch_command_buffer[itf][14] = 0x03; // NS Firmware primary   (3.x)
-  _switch_command_buffer[itf][15] = 72; // NS Firmware secondary (x.72)
+  // Controller firmware 4.33, the same as NS-LIB-HID reports. This was held at
+  // 3.72 over a gyro concern, which does not apply here: a GameCube controller
+  // has no motion to report.
+  _switch_command_buffer[itf][14] = 0x04; // NS Firmware primary   (4.x)
+  _switch_command_buffer[itf][15] = 0x33; // NS Firmware secondary (x.33)
 
   // Procon   - 0x03, 0x02
   // N64      - 0x0C, 0x11

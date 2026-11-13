@@ -188,7 +188,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x82,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1, // Interval
+    8, // Interval: 8 ms, as on a retail Pro Controller (and NS-LIB-HID)
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -213,7 +213,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     HID_DESC_TYPE_HID,
     U16_TO_U8S_LE(0x0111),
     0,
-    1, // Interval
+    1, // Number of descriptors
     HID_DESC_TYPE_REPORT,
     U16_TO_U8S_LE(sizeof(swpro_hid_report_descriptor)),
     // Endpoint Descriptor
@@ -222,7 +222,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x83,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1, // Interval
+    8, // Interval: 8 ms, as on a retail Pro Controller (and NS-LIB-HID)
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -257,7 +257,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x84,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1, // Interval
+    8, // Interval: 8 ms, as on a retail Pro Controller (and NS-LIB-HID)
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
@@ -292,7 +292,7 @@ const uint8_t swpro_configuration_descriptor[] = {
     0x85,
     TUSB_XFER_INTERRUPT,
     U16_TO_U8S_LE(64),
-    1, // Interval
+    8, // Interval: 8 ms, as on a retail Pro Controller (and NS-LIB-HID)
     // Endpoint Descriptor
     7,
     TUSB_DESC_ENDPOINT,
