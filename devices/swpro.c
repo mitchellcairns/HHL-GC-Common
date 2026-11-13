@@ -1,5 +1,9 @@
 #include "swpro.h"
 
+// tud_hid_n_report puts the report ID in front of the data and sends nothing if
+// the two together are bigger than its buffer.
+TU_VERIFY_STATIC(SWPRO_HID_REPORT_LEN <= (CFG_TUD_HID_EP_BUFSIZE - 1), "Switch report does not fit the HID endpoint buffer");
+
 /** Switch PRO HID MODE **/
 // 1. Device Descriptor
 // 2. HID Report Descriptor
