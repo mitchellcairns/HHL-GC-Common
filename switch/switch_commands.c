@@ -26,6 +26,13 @@ static volatile uint8_t _switch_fifo_tail[4] = {0}; // Next entry to write
 #define SW_CMD_IDLE_US 100000
 static uint32_t _switch_last_process_us[4] = {0};
 
+// One bit per interface. "Empty" is set from the main loop for interfaces that
+// have had no controller for a while. "Missed" is set here when the host tries
+// to start up one of those: nothing can answer it. See adapter.c for what is
+// done about it.
+static volatile uint8_t _switch_empty_mask = 0;
+static volatile uint8_t _switch_missed_mask = 0;
+
 uint8_t _switch_reporting_mode[4] = {0x3F,0x3F,0x3F,0x3F};
 
 uint8_t _switch_command_buffer[4][64] = {0};
@@ -675,9 +682,32 @@ void switch_commands_process(uint8_t itf, sw_input_s *input_data)
   }
 }
 
+void switch_commands_set_empty(uint8_t mask)
+{
+  _switch_empty_mask = mask;
+}
+
+uint8_t switch_commands_missed(void)
+{
+  return _switch_missed_mask;
+}
+
+void switch_commands_clear_missed(void)
+{
+  _switch_missed_mask = 0;
+}
+
 void switch_commands_future_handle(uint8_t itf, uint8_t report_id, const uint8_t *data, uint16_t len)
 {
   if(itf >= 4) return;
+
+  // The two requests a host opens with (who are you, and the handshake),
+  // sent to an interface with no controller behind it
+  if((report_id == SW_OUT_ID_INFO) && (len > 1) && ((data[1] == 0x01) || (data[1] == 0x02))
+     && (_switch_empty_mask & (1 << itf)))
+  {
+    _switch_missed_mask |= (uint8_t) (1 << itf);
+  }
 
   const uint8_t head = _switch_fifo_head[itf];
   const uint8_t tail = _switch_fifo_tail[itf];

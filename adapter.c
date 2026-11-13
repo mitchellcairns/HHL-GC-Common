@@ -398,6 +398,99 @@ void adapter_port_status_led(uint32_t timestamp, joybus_input_s *input)
     }
 }
 
+// A controller plugged in after the adapter, on a computer.
+//
+// Steam, and anything else on a computer that uses SDL, asks each controller
+// interface who is there once, when the adapter appears, and writes off the
+// ones that don't answer. A port with no controller can't answer, so a
+// controller plugged in afterwards was never noticed. A console keeps asking,
+// so it never had the problem.
+//
+// When a controller arrives on an interface the computer has given up on, the
+// adapter leaves the USB bus for a moment and comes back, and the computer
+// asks every interface again. Controllers that were already working drop out
+// for that moment. Consoles are left alone.
+
+// An interface counts as empty after this many polls without a controller.
+// That keeps out the moment after power-up, before a controller that is
+// already plugged in has been recognised.
+#define REPLUG_EMPTY_POLLS 100
+
+// Time off the bus, long enough for the computer to notice
+#define REPLUG_OFF_US 300000
+
+static bool _replug_wanted = false;
+
+// Runs after every poll of the controllers in Switch mode
+static void _adapter_switch_plug_check()
+{
+    static uint8_t empty_polls[4] = {0};
+    uint8_t attached = 0;   // One bit per interface with a controller
+    uint8_t empty = 0;      // One bit per interface that has been empty a while
+
+    for(uint8_t i = 0; i < ADAPTER_PORT_COUNT; i++)
+    {
+        const int itf = _adapter_joybus_inputs[i].port_itf;
+        if((itf >= 0) && (itf < 4)) attached |= (uint8_t) (1 << itf);
+    }
+
+    for(uint8_t itf = 0; itf < 4; itf++)
+    {
+        if(attached & (1 << itf)) empty_polls[itf] = 0;
+        else if(empty_polls[itf] < REPLUG_EMPTY_POLLS) empty_polls[itf]++;
+
+        if(empty_polls[itf] >= REPLUG_EMPTY_POLLS) empty |= (uint8_t) (1 << itf);
+    }
+
+    switch_commands_set_empty(empty);
+
+    // A controller is now on an interface whose handshake went unanswered
+    if((switch_commands_missed() & attached) && adapter_usb_host_is_computer())
+    {
+        _replug_wanted = true;
+    }
+}
+
+static void _adapter_replug_task(uint32_t timestamp)
+{
+    #if (ADAPTER_MCU_TYPE == MCU_TYPE_ESP32)
+    (void) timestamp;
+
+    if(!_replug_wanted) return;
+
+    // The ESP32 already restarts whenever the bus goes quiet (tud_suspend_cb),
+    // so it restarts here too, in the same mode. Its one controller is the one
+    // that was just plugged in, so nobody else is interrupted.
+    adapter_reboot_memory_u _mem = {
+        .adapter_mode = _adapter_input_mode,
+        .reboot_reason = ADAPTER_REBOOT_REASON_MODECHANGE};
+
+    adapter_ll_reboot_with_memory(&_mem);
+    #else
+    static bool off = false;
+    static uint32_t off_since = 0;
+
+    if(off)
+    {
+        if((uint32_t) (timestamp - off_since) < REPLUG_OFF_US) return;
+
+        off = false;
+        _replug_wanted = false;
+        switch_commands_clear_missed();
+        tud_connect();
+        return;
+    }
+
+    if(!_replug_wanted) return;
+
+    _replug_wanted = false;
+    switch_commands_clear_missed();
+    tud_disconnect();
+    off = true;
+    off_since = timestamp;
+    #endif
+}
+
 // Report pacing for Switch mode, the same as HOJA's.
 //
 // Reports go out on a fixed pattern of USB frames: 8, 8, then 9 frames apart.
@@ -444,6 +537,7 @@ static void _adapter_comms_switch(uint32_t sof_elapsed)
     if(sof_elapsed)
     {
         joybus_itf_poll(&_adapter_joybus_inputs);
+        _adapter_switch_plug_check();
     }
 
     // The pattern above runs on regardless. If the host has not collected the
@@ -479,6 +573,7 @@ void adapter_comms_task(uint32_t timestamp)
     if(_adapter_input_mode == INPUT_MODE_SWPRO)
     {
         _adapter_comms_switch(sof_elapsed);
+        _adapter_replug_task(timestamp);
 
         #if(ADAPTER_MCU_TYPE==MCU_TYPE_RP2040)
         tud_task();
