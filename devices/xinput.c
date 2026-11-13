@@ -3,10 +3,12 @@
 uint8_t _xinput_usb_ready_flags = 0b0000;
 uint8_t _xinput_usb_ready = false;
 
+// The adapter centres every stick on 128 when the controller is plugged in,
+// so 128 is what must come out as zero
 short sign_axis(uint8_t input_axis)
 {
 
-    float start = (float)(input_axis)-127;
+    float start = (float)(input_axis)-128;
     start *= 1.28;
     if ((start * 256) > 32765)
     {
@@ -26,6 +28,20 @@ short sign_axis(uint8_t input_axis)
 bool xinput_usb_ready()
 {
     return _xinput_usb_ready;
+}
+
+// A GameCube trigger at rest sits a count or more above the zero the
+// controller reported for itself when it was plugged in, and nothing after
+// this takes that out: XInput passes the number straight to the game. Below
+// the dead zone is zero, and the rest of the travel is stretched to start
+// from there.
+#define XINPUT_TRIGGER_DEADZONE 8
+
+static uint8_t _xinput_trigger(uint8_t value)
+{
+    if (value <= XINPUT_TRIGGER_DEADZONE) return 0;
+
+    return (uint8_t) (((uint32_t) (value - XINPUT_TRIGGER_DEADZONE) * 255) / (255 - XINPUT_TRIGGER_DEADZONE));
 }
 
 // One GameCube controller as an Xbox 360 input report
@@ -49,8 +65,8 @@ static void _xinput_fill(xid_input_s *data, const joybus_input_s *joybus_data)
     data->button_x = joybus_data->button_x;
     data->button_y = joybus_data->button_y;
 
-    data->analog_trigger_l = (joybus_data->button_l) ? 255 : joybus_data->analog_trigger_l;
-    data->analog_trigger_r = (joybus_data->button_r) ? 255 : joybus_data->analog_trigger_r;
+    data->analog_trigger_l = (joybus_data->button_l) ? 255 : _xinput_trigger(joybus_data->analog_trigger_l);
+    data->analog_trigger_r = (joybus_data->button_r) ? 255 : _xinput_trigger(joybus_data->analog_trigger_r);
 }
 
 #if XINPUT_RECEIVER
